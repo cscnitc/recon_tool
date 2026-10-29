@@ -1,11 +1,16 @@
 #!/usr/bin/env python3
-
+import os
 import argparse
 import ipaddress
 import json
 import logging
 import sys
 import subprocess
+import time
+import re
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
 from pathlib import Path
 
 
@@ -385,6 +390,8 @@ def run_subfinder(domain: str) -> list[str]:
         "-d",
         domain,
         "-silent",
+        "-nc",
+        "-duc",
         "-timeout",
         "5",
         "-max-time",
@@ -396,7 +403,7 @@ def run_subfinder(domain: str) -> list[str]:
             command,
             capture_output=True,
             text=True,
-            timeout=75,
+            timeout=100,
         )
 
     except subprocess.TimeoutExpired:
@@ -422,79 +429,507 @@ def run_subfinder(domain: str) -> list[str]:
 
     return sorted(set(subdomains))
 
+def load_chaos_key() -> str | None:
+    """Read the optional Chaos key from the environment or keys.env."""
+
+    key = os.environ.get("CHAOS_KEY") or os.environ.get("PDCP_API_KEY")
+
+    if key and key.strip():
+        return key.strip()
+
+    keys_file = Path(__file__).resolve().parent / "keys.env"
+
+    if not keys_file.is_file():
+        return None
+
+    with keys_file.open("r", encoding="utf-8") as file:
+        for line in file:
+            line = line.strip()
+
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+
+            name, value = line.split("=", 1)
+
+            if name.strip() in {"CHAOS_KEY", "PDCP_API_KEY"}:
+                value = value.strip().strip('"').strip("'")
+                return value or None
+
+    return None
+
+def run_crtsh(domain: str) -> list[str]:
+    """Get subdomains from crt.sh with retries."""
+
+    domain = normalize_host(domain)
+
+    params = urlencode({
+        "q": f"%.{domain}",
+        "output": "json",
+    })
+
+    url = f"https://crt.sh/?{params}"
+    data = None
+
+    # Try up to 3 times if the service temporarily fails.
+    for attempt in range(3):
+
+        request = Request(
+            url,
+            headers={"User-Agent": "Dev2-Recon/1.0"},
+        )
+
+        try:
+            with urlopen(request, timeout=25) as response:
+                data = json.loads(
+                    response.read().decode("utf-8")
+                )
+            break
+
+        except HTTPError as exc:
+            # Retry temporary server or rate-limit errors.
+            if exc.code not in {429, 500, 502, 503, 504}:
+                raise RuntimeError(
+                    f"crt.sh returned HTTP {exc.code}"
+                ) from exc
+
+            if attempt == 2:
+                raise RuntimeError(
+                    f"crt.sh failed after 3 attempts: HTTP {exc.code}"
+                ) from exc
+
+        except (URLError, TimeoutError) as exc:
+            if attempt == 2:
+                raise RuntimeError(
+                    f"crt.sh failed after 3 attempts: {exc}"
+                ) from exc
+
+        except json.JSONDecodeError as exc:
+            raise RuntimeError(
+                "crt.sh returned invalid JSON"
+            ) from exc
+
+        # Wait 2 seconds, then 4 seconds before retrying.
+        time.sleep(2 * (attempt + 1))
+
+    if not isinstance(data, list):
+        raise RuntimeError("Unexpected crt.sh response")
+
+    subdomains = set()
+
+    for record in data:
+        if not isinstance(record, dict):
+            continue
+
+        names = record.get("name_value", "")
+
+        if not isinstance(names, str):
+            continue
+
+        for name in names.replace(",", "\n").splitlines():
+            host = normalize_host(name)
+
+            # Ignore wildcard certificate names.
+            if host.startswith("*."):
+                continue
+
+            if host == domain or host.endswith("." + domain):
+                subdomains.add(host)
+
+    return sorted(subdomains)
+
+def run_chaos(domain: str, api_key: str) -> list[str]:
+    """Run Chaos in Docker and return discovered subdomains."""
+
+    env = os.environ.copy()
+    env["PDCP_API_KEY"] = api_key
+
+    command = [
+        "sudo",
+        "--preserve-env=PDCP_API_KEY",
+        "docker",
+        "run",
+        "--rm",
+        "-e",
+        "PDCP_API_KEY",
+        "projectdiscovery/chaos-client:latest",
+        "-d",
+        domain,
+        "-silent",
+        "-duc",
+    ]
+
+    try:
+        result = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            timeout=45,
+            env=env,
+        )
+
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(
+            f"Chaos timed out for {domain}"
+        ) from exc
+
+    if result.returncode != 0:
+        raise RuntimeError(
+            f"Chaos failed for {domain}: {result.stderr.strip()}"
+        )
+
+    subdomains = set()
+
+    for line in result.stdout.splitlines():
+        host = normalize_host(line)
+
+        if host and (
+            host == domain
+            or host.endswith("." + domain)
+        ):
+            subdomains.add(host)
+
+    return sorted(subdomains)
+
+def load_certspotter_key() -> str | None:
+    """Load the optional Certspotter API key."""
+
+    key = os.environ.get("CERTSPOTTER_KEY")
+
+    if key and key.strip():
+        return key.strip()
+
+    keys_file = Path(__file__).resolve().parent / "keys.env"
+
+    if not keys_file.is_file():
+        return None
+
+    with keys_file.open("r", encoding="utf-8") as file:
+        for line in file:
+            line = line.strip()
+
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+
+            name, value = line.split("=", 1)
+
+            if name.strip() == "CERTSPOTTER_KEY":
+                value = value.strip().strip('"').strip("'")
+                return value or None
+
+    return None
+
+def run_certspotter(
+    domain: str,
+    api_key: str | None = None,
+) -> list[str]:
+    """Retrieve subdomains from Certspotter certificate records."""
+
+    domain = normalize_host(domain)
+
+    params = urlencode([
+        ("domain", domain),
+        ("include_subdomains", "true"),
+        ("expand", "dns_names"),
+    ])
+
+    url = f"https://api.certspotter.com/v1/issuances?{params}"
+
+    headers = {
+        "Accept": "application/json",
+        "User-Agent": "Dev2-Recon/1.0",
+    }
+
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+
+    request = Request(url, headers=headers)
+
+    try:
+        with urlopen(request, timeout=20) as response:
+            data = json.loads(response.read().decode("utf-8"))
+
+    except HTTPError as exc:
+        raise RuntimeError(
+            f"Certspotter returned HTTP {exc.code}"
+        ) from exc
+
+    except (URLError, TimeoutError) as exc:
+        raise RuntimeError(
+            f"Certspotter request failed: {exc}"
+        ) from exc
+
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(
+            "Certspotter returned invalid JSON"
+        ) from exc
+
+    if not isinstance(data, list):
+        raise RuntimeError("Unexpected Certspotter response")
+
+    subdomains = set()
+
+    for record in data:
+        if not isinstance(record, dict):
+            continue
+
+        names = record.get("dns_names", [])
+
+        if not isinstance(names, list):
+            continue
+
+        for name in names:
+            if not isinstance(name, str):
+                continue
+
+            host = normalize_host(name)
+
+            # Ignore wildcard certificate names.
+            if host.startswith("*."):
+                continue
+
+            if host == domain or host.endswith("." + domain):
+                subdomains.add(host)
+
+    return sorted(subdomains)
+
+def run_dnsx(hosts: list[str]) -> dict[str, list[str]]:
+    """Resolve hostnames to IPv4 addresses using dnsx in Docker."""
+
+    # Remove duplicates and skip IP addresses.
+    unique_hosts = sorted({
+        normalize_host(host)
+        for host in hosts
+        if host and parse_ipv4(host) is None
+    })
+
+    if not unique_hosts:
+        return {}
+
+    command = [
+        "sudo",
+        "docker",
+        "run",
+        "--rm",
+        "-i",
+        "projectdiscovery/dnsx:v1.2.2",
+        "-silent",
+        "-a",
+        "-resp",
+        "-retry",
+        "1",
+        "-t",
+        "10",
+        "-duc",
+    ]
+
+    try:
+        result = subprocess.run(
+            command,
+            input="\n".join(unique_hosts) + "\n",
+            capture_output=True,
+            text=True,
+            timeout=180,
+        )
+
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(
+            "dnsx timed out while resolving hostnames"
+        ) from exc
+
+    if result.returncode != 0:
+        raise RuntimeError(
+            f"dnsx failed: {result.stderr.strip()}"
+        )
+
+    resolved = {}
+
+    for line in result.stdout.splitlines():
+        # Remove terminal color codes before parsing.
+        line = re.sub(r"\x1b\[[0-9;]*m", "", line)
+        parts = line.strip().split()
+
+        if len(parts) < 2:
+            continue
+
+        host = normalize_host(parts[0])
+
+        # Support both:
+        # example.com [A] [172.66.147.243]
+        # example.com [172.66.147.243]
+        for part in parts[1:]:
+            ip = part.strip("[]")
+            address = parse_ipv4(ip)
+
+            if address is not None:
+                resolved.setdefault(host, set()).add(str(address))
+
+    return {
+        host: sorted(ips)
+        for host, ips in resolved.items()
+    }
+
 def run(
     targets: list[str],
     mode: str,
     scope_file: str,
 ) -> dict:
-    """
-    Dev2 module entry point.
-    """
+    """Run passive discovery, merge sources and remove duplicates."""
 
     if mode not in {"ctf", "audit"}:
-        raise ValueError(
-            "mode must be 'ctf' or 'audit'"
-        )
+        raise ValueError("mode must be 'ctf' or 'audit'")
 
     scope_entries = read_lines(scope_file)
 
-    # Audit scope check happens before any lookup.
+    # In audit mode, check every input before any lookup.
     if mode == "audit":
-        validate_targets_in_scope(
-            targets,
-            scope_entries
+        validate_targets_in_scope(targets, scope_entries)
+
+    logger = logging.getLogger("dev2")
+
+    if not logger.handlers:
+        logger = setup_logging()
+
+    certspotter_key = load_certspotter_key()
+
+    if not certspotter_key:
+        logger.info(
+            "Certspotter enrichment skipped, no key; crt.sh remains enabled"
         )
 
-    results = []
-    seen_hosts = set()
+    results_by_host = {}
 
     for target in targets:
-
-        # If the input itself is an IP,
-        # we already know its IP.
+        target = normalize_host(target)
         target_ip = parse_ipv4(target)
 
+        # An IP input already has a known IP address.
         if target_ip is not None:
-
             host = str(target_ip)
 
-            if host not in seen_hosts:
-                seen_hosts.add(host)
-
-                results.append(
-                    {
-                        "host": host,
-                        "ips": [host],
-                        "source_tool": "input",
-                    }
-                )
-
+            results_by_host.setdefault(
+                host,
+                {
+                    "host": host,
+                    "ips": [host],
+                    "source_tool": "input",
+                },
+            )
             continue
 
-        # Run Subfinder for domain targets.
-        subdomains = run_subfinder(target)
+        discovered = {}
 
-        for subdomain in subdomains:
+        # Source 1: Subfinder
+        try:
+            for host in run_subfinder(target):
+                host = normalize_host(host)
 
-            subdomain = normalize_host(subdomain)
+                if host == target or host.endswith("." + target):
+                    discovered.setdefault(host, set()).add(
+                        "subfinder"
+                    )
 
-            if subdomain in seen_hosts:
-                continue
-
-            seen_hosts.add(subdomain)
-
-            results.append(
-                {
-                    "host": subdomain,
-                    "ips": [],
-                    "source_tool": "subfinder",
-                }
+        except (RuntimeError, OSError) as exc:
+            logger.warning(
+                "Subfinder failed for %s: %s",
+                target,
+                exc,
             )
 
-    return {
-        "results": results
-    }
+        # Source 2: crt.sh
+        try:
+            for host in run_crtsh(target):
+                host = normalize_host(host)
 
+                if host == target or host.endswith("." + target):
+                    discovered.setdefault(host, set()).add(
+                        "crt.sh"
+                    )
+
+        except (RuntimeError, OSError) as exc:
+            logger.warning(
+                "crt.sh failed for %s: %s",
+                target,
+                exc,
+            )
+
+        # Source 3: Certspotter, only when the key exists.
+        if certspotter_key:
+            try:
+                for host in run_certspotter(
+                    target,
+                    certspotter_key,
+                ):
+                    host = normalize_host(host)
+
+                    if host == target or host.endswith("." + target):
+                        discovered.setdefault(host, set()).add(
+                            "certspotter"
+                        )
+
+            except (RuntimeError, OSError) as exc:
+                logger.warning(
+                    "Certspotter failed for %s: %s",
+                    target,
+                    exc,
+                )
+
+        # Merge results from every source.
+        for host, sources in discovered.items():
+
+            # Audit mode keeps only discoveries in scope.
+            if mode == "audit" and not host_in_scope(
+                host, scope_entries
+            ):
+                continue
+
+            existing = results_by_host.get(host)
+
+            if existing:
+                previous_sources = set(
+                    existing["source_tool"].split("+")
+                )
+                sources.update(previous_sources)
+
+            results_by_host[host] = {
+                "host": host,
+                "ips": existing["ips"] if existing else [],
+                "source_tool": "+".join(sorted(sources)),
+            }
+
+    # Resolve all discovered hostnames.
+    domain_hosts = [
+        host
+        for host in results_by_host
+        if parse_ipv4(host) is None
+    ]
+
+    if domain_hosts:
+        logger.info(
+            "Resolving %d hostnames with dnsx",
+            len(domain_hosts),
+        )
+
+        try:
+            resolved_ips = run_dnsx(domain_hosts)
+
+            for host, ips in resolved_ips.items():
+                if host in results_by_host:
+                    results_by_host[host]["ips"] = ips
+
+            logger.info(
+                "dnsx resolved %d hostnames",
+                len(resolved_ips),
+            )
+
+        except (RuntimeError, OSError) as exc:
+            logger.warning("dnsx failed: %s", exc)
+
+    results = [
+        results_by_host[host]
+        for host in sorted(results_by_host)
+    ]
+
+    return {"results": results}
 
 # ---------------------------------------------------------
 # CLI

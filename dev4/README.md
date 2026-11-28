@@ -27,7 +27,7 @@ Output is `dev4.json`, one record per host:
   "urls": ["/api/v1/login", "/dashboard", "https://portal.college.edu/js/app.js"],
   "js_endpoints": ["/api/v1/login", "/api/v2/users"],
   "params": [{"key": "token", "value": "secret123"}, {"key": "api_key", "value": "AKIA..."}],
-  "secrets": [{"type": "api_key", "value": "AKIA...", "location": "/js/app.js"}],
+  "secrets_hint": [{"type": "api_key", "value": "AKIA...", "location": "/js/app.js"}],
   "source_tool": "gau+waybackurls+katana+LinkFinder+SecretFinder"
 }
 ```

@@ -3,12 +3,12 @@
 # - read targets and scope -> validate -> empty json out
 # 0 = ok; 1 = input error; 2 = scope error
 
-import sys
 import argparse
-import os
-from urllib.parse import urlparse
-from ipaddress import ip_address, ip_network
 import json
+import os
+import sys
+from ipaddress import ip_address, ip_network
+from urllib.parse import urlparse
 
 MODES = {"ctf": {"depth": 10, "rate": 150, "threads": 10, "deep": True, "analysis": "full"},
         "audit": {"depth": 2, "rate": 20, "threads": 2, "deep": False, "analysis": "shallow"}}
@@ -52,12 +52,12 @@ def parse(argsv=None):
 
 def main(argv=None):
     args, cfg = parse(argv)
-    
+
     # === check existence
     if not os.path.isfile(args.targets):
         log(f"cant find targets list: {args.targets}")
         return 1
-    
+
     if not os.path.isfile(args.scope):
         log(f"cant find scope file: {args.scope}")
         return 2
@@ -65,7 +65,7 @@ def main(argv=None):
     # === read targets
     with open(args.targets, encoding="utf-8", errors="replace") as f:
         raw_targets = f.read().splitlines()
-    
+
     targets=[]
     seen = set()
 
@@ -77,15 +77,15 @@ def main(argv=None):
         if host in seen: continue
         seen.add(host)
         targets.append(target)
-    
+
     if not targets:
         log("targets list is empty")
         return 1
-    
+
     # === read scope
     with open(args.scope, encoding="utf-8", errors="replace") as f:
         raw_scope = f.read().splitlines()
-    
+
     scope_hosts = set()
     scope_domains = set()
     scope_networks = set()
@@ -111,7 +111,7 @@ def main(argv=None):
         hostname = _host(raw)
         if not hostname: continue
         scope_domains.add(hostname)
-    
+
     # === validate targets against scope
     in_scope=[]
     out_of_scope=[]
@@ -144,7 +144,7 @@ def main(argv=None):
             in_scope.append(target)
         else:
             out_of_scope.append(target)
-    
+
     if out_of_scope:
         log(f"aborting due to scope violations: {", ".join(out_of_scope)}")
         return 2
@@ -156,9 +156,9 @@ def main(argv=None):
     out_dir = os.path.dirname(args.out)
     if out_dir and not os.path.exists(out_dir):
         os.makedirs(out_dir, exist_ok=True)
-    
+
     rec = []
-    
+
     for target in in_scope:
         host = _host(target)
 
@@ -167,7 +167,7 @@ def main(argv=None):
             "urls": [],
             "js_endpoints": [],
             "params": [],
-            "secrets": [],
+            "secrets_hint": [],
             "source_tool": "gau+waybackurls+katana+LinkFinder+SecretFinder",
             "analysis": cfg["analysis"],
             "notes": ["shallow analysis"] if cfg["analysis"] == "shallow" else [],
@@ -175,7 +175,7 @@ def main(argv=None):
 
     with open(args.out, "w", encoding="utf-8") as f:
         json.dump(rec, f, indent=2, ensure_ascii=False)
-    
+
     log(f"wrote {len(rec)} record(s) to {args.out}")
     return 0
 

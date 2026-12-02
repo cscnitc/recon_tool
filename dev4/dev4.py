@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 from collections.abc import Sequence
 from pathlib import Path
 from urllib.error import HTTPError
@@ -64,15 +65,135 @@ class Dev4Error(ValueError):
 
 
 def build_parser() -> argparse.ArgumentParser:
+    """optional cli options"""
     ap = argparse.ArgumentParser(description="Dev4 - JS & API Analysis Engine")
-    ap.add_argument("--in", dest="input_file", required=True)
-    ap.add_argument("--mode", choices=["ctf", "audit"], required=True)
-    ap.add_argument("--scope", required=True)
-    ap.add_argument("--out", required=True)
-    ap.add_argument("--rate", type=int, default=None)
-    ap.add_argument("--threads", type=int, default=None)
-    ap.add_argument("--override", default=None)
+    ap.add_argument("--config", help="path to the global recon.toml")
+    ap.add_argument("--in", dest="input_file", help="target list (overrides recon.toml)")
+    ap.add_argument("--mode", choices=["ctf", "audit"], help="scan mode (overrides recon.toml)")
+    ap.add_argument("--scope", help="scope allowlist (overrides recon.toml)")
+    ap.add_argument("--out", help="output JSON path (overrides recon.toml)")
+    ap.add_argument("--rate", type=int, default=None, help="request rate (overrides recon.toml)")
+    ap.add_argument("--threads", type=int, default=None, help="tool concurrency (overrides recon.toml)")
+    ap.add_argument("--override", default=None, help="reason for exceeding Audit limits")
     return ap
+
+
+def _discover_config(explicit: str | None) -> Path | None:
+    """find config: --config > RECON_CONFIG > project root > cwd > Docker mount"""
+    configured = explicit or os.environ.get("RECON_CONFIG")
+    if configured:
+        path = Path(configured).expanduser()
+        if not path.is_absolute():
+            path = Path.cwd() / path
+        if not path.is_file():
+            source = "--config" if explicit else "RECON_CONFIG"
+            raise Dev4Error(f"{source} file does not exist: {path}")
+        return path.resolve()
+
+    candidates = [
+        Path(__file__).resolve().parent.parent / "recon.toml",
+        Path.cwd() / "recon.toml",
+        Path("/config/recon.toml"),
+    ]
+    seen: set[Path] = set()
+    for candidate in candidates:
+        candidate = candidate.resolve()
+        if candidate in seen:
+            continue
+        seen.add(candidate)
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def _load_config(path: Path | None) -> dict:
+    """Read the global [global] and module-specific [dev4] TOML sections."""
+    if path is None:
+        return {}
+
+    try:
+        with path.open("rb") as handle:
+            document = tomllib.load(handle)
+    except (OSError, UnicodeError, tomllib.TOMLDecodeError) as exc:
+        raise Dev4Error(f"cannot read config {path}: {exc}") from exc
+
+    if not isinstance(document, dict):
+        raise Dev4Error("recon.toml must contain TOML tables")
+
+    global_config = document.get("global", {})
+    dev4_config = document.get("dev4", {})
+    if not isinstance(global_config, dict):
+        raise Dev4Error("[global] must be a TOML table")
+    if not isinstance(dev4_config, dict):
+        raise Dev4Error("[dev4] must be a TOML table")
+
+    allowed_global = {"mode", "scope", "rate", "threads", "override"}
+    allowed_dev4 = {"input", "mode", "scope", "out", "rate", "threads", "override"}
+    unknown_dev4 = set(dev4_config) - allowed_dev4
+    if unknown_dev4:
+        raise Dev4Error(f"unknown [dev4] config keys: {sorted(unknown_dev4)}")
+
+    merged = {key: value for key, value in global_config.items() if key in allowed_global}
+    merged.update(dev4_config)
+
+    path_keys = {"input": "input_file", "scope": "scope", "out": "out"}
+    resolved: dict[str, object] = {}
+    for key, value in merged.items():
+        if key in path_keys:
+            if not isinstance(value, str) or not value.strip() or "\x00" in value:
+                raise Dev4Error(f"config key '{key}' must be a non-empty path string")
+            config_value = Path(value).expanduser()
+            if not config_value.is_absolute():
+                config_value = path.parent / config_value
+            resolved[path_keys[key]] = str(config_value.resolve())
+        elif key == "mode":
+            if not isinstance(value, str) or value not in {"audit", "ctf"}:
+                raise Dev4Error("config key 'mode' must be 'audit' or 'ctf'")
+            resolved[key] = value
+        elif key in {"rate", "threads"}:
+            if type(value) is not int:
+                raise Dev4Error(f"config key '{key}' must be an integer")
+            resolved[key] = value
+        elif key == "override":
+            if not isinstance(value, str):
+                raise Dev4Error("config key 'override' must be a string")
+            resolved[key] = value
+    return resolved
+
+
+def _resolve_settings(args: argparse.Namespace) -> tuple[dict, Path | None]:
+    """Merge CLI > TOML"""
+    config_path = _discover_config(args.config)
+    settings = _load_config(config_path)
+
+    cli_to_setting = {
+        "input_file": "input_file",
+        "mode": "mode",
+        "scope": "scope",
+        "out": "out",
+        "rate": "rate",
+        "threads": "threads",
+        "override": "override",
+    }
+    for cli_name, setting_name in cli_to_setting.items():
+        value = getattr(args, cli_name, None)
+        if value is not None:
+            settings[setting_name] = value
+
+    missing = [name for name in ("input_file", "mode", "scope", "out") if not settings.get(name)]
+    if missing:
+        labels = {
+            "input_file": "--in / [dev4].input",
+            "mode": "--mode / [global].mode",
+            "scope": "--scope / [global].scope",
+            "out": "--out / [dev4].out",
+        }
+        raise Dev4Error(
+            "missing required settings; provide them in recon.toml or CLI: "
+            + ", ".join(labels[name] for name in missing)
+        )
+
+    return settings, config_path
 
 
 def _read_targets(path: Path) -> list[str]:
@@ -256,7 +377,6 @@ def _download_js(url: str, target: str) -> str:
     return body.decode("utf-8", errors="replace")
 
 
-
 def _analyze_js(host: str, js_urls: list[str], mode: str, rate: int,
                 linkfinder: Path | None, secretfinder: Path | None,
                 sources: set[str], notes: list[str]) -> tuple[list[str], list[str], list[str]]:
@@ -423,18 +543,29 @@ def run(targets: list[str], mode: str, scope_file: str, out: str, **opts) -> int
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
-    input_path = Path(args.input_file)
-    if not input_path.is_file():
-        parser.error(f"input file does not exist: {input_path}")
 
     try:
+        settings, config_path = _resolve_settings(args)
+        input_path = Path(settings["input_file"])
+        if not input_path.is_file():
+            raise Dev4Error(f"input file does not exist: {input_path}")
         targets = _read_targets(input_path)
     except Dev4Error as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
 
-    return run(targets, args.mode, args.scope, args.out,
-        rate=args.rate, threads=args.threads, override=args.override)
+    if config_path:
+        print(f"note: loaded config from {config_path}", file=sys.stderr)
+
+    return run(
+        targets,
+        settings["mode"],
+        settings["scope"],
+        settings["out"],
+        rate=settings.get("rate"),
+        threads=settings.get("threads"),
+        override=settings.get("override"),
+    )
 
 
 if __name__ == "__main__":

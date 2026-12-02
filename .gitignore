@@ -1,0 +1,12 @@
+keys.env
+scope.txt
+logs/
+__pycache__/
+*.py[cod]
+
+# Local test files
+bad_audit.txt
+test_out.json
+test_targets.txt
+real_targets.txt
+real_dev2.json

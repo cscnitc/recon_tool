@@ -13,6 +13,8 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 from pathlib import Path
 
+from setproctitle import logger
+
 
 LOG_DIR = Path("logs")
 LOG_FILE = LOG_DIR / "dev2.log"
@@ -239,48 +241,52 @@ def validate_rate_threads(
     threads: int,
     override: str | None,
 ) -> None:
-    """
-    Validate the shared rate/thread limits.
-    """
+    """Validate rate and thread limits according to the team contract."""
 
     if mode == "audit":
+        rate_min, rate_max = 10, 50
+        thread_min, thread_max = 5, 20
 
-        rate_min = 10
-        rate_max = 50
+        if rate < rate_min or threads < thread_min:
+            raise ValueError(
+                f"Audit minimums: rate={rate_min}, threads={thread_min}"
+            )
 
-        thread_min = 5
-        thread_max = 20
+        exceeded = []
+
+        if rate > rate_max:
+            exceeded.append(f"rate={rate} (maximum {rate_max})")
+
+        if threads > thread_max:
+            exceeded.append(f"threads={threads} (maximum {thread_max})")
+
+        if exceeded and not (override and override.strip()):
+            raise ValueError(
+                "Audit limits exceeded: "
+                + ", ".join(exceeded)
+                + ". Use --override with a reason."
+            )
+
+    elif mode == "ctf":
+        if override:
+            logging.getLogger("dev2").info(
+                "--override is ignored in CTF mode"
+            )
+        rate_min, rate_max = 100, 5000
+        thread_min, thread_max = 10, 200
+
+        if rate < rate_min or rate > rate_max:
+            raise ValueError(
+                f"CTF rate must be between {rate_min} and {rate_max}"
+            )
+
+        if threads < thread_min or threads > thread_max:
+            raise ValueError(
+                f"CTF threads must be between {thread_min} and {thread_max}"
+            )
 
     else:
-
-        rate_min = 100
-        rate_max = 5000
-
-        thread_min = 10
-        thread_max = 200
-
-    rate_ok = (
-        rate_min <= rate <= rate_max
-    )
-
-    threads_ok = (
-        thread_min <= threads <= thread_max
-    )
-
-    if rate_ok and threads_ok:
-        return
-
-    # Outside normal bounds requires --override.
-    if not override:
-
-        raise ValueError(
-            f"{mode} mode limits exceeded: "
-            f"rate={rate} "
-            f"(allowed {rate_min}-{rate_max}), "
-            f"threads={threads} "
-            f"(allowed {thread_min}-{thread_max}). "
-            f"Use --override with a reason."
-        )
+        raise ValueError("Invalid mode")
 
 
 # ---------------------------------------------------------
@@ -338,14 +344,8 @@ def expand_targets(
                     f"Invalid CIDR target: {raw_target}"
                 )
 
-            # Explicitly skip network and broadcast.
-            for address in network:
-
-                if address == network.network_address:
-                    continue
-
-                if address == network.broadcast_address:
-                    continue
+            # Get usable host addresses, including /31 and /32.
+            for address in network.hosts():
 
                 host = str(address)
 
@@ -382,7 +382,6 @@ def run_subfinder(domain: str) -> list[str]:
     """Run Subfinder in Docker and return discovered subdomains."""
 
     command = [
-        "sudo",
         "docker",
         "run",
         "--rm",
@@ -544,8 +543,6 @@ def run_chaos(domain: str, api_key: str) -> list[str]:
     env["PDCP_API_KEY"] = api_key
 
     command = [
-        "sudo",
-        "--preserve-env=PDCP_API_KEY",
         "docker",
         "run",
         "--rm",
@@ -706,7 +703,6 @@ def run_dnsx(hosts: list[str]) -> dict[str, list[str]]:
         return {}
 
     command = [
-        "sudo",
         "docker",
         "run",
         "--rm",
@@ -767,13 +763,61 @@ def run_dnsx(hosts: list[str]) -> dict[str, list[str]]:
         host: sorted(ips)
         for host, ips in resolved.items()
     }
+def run_amass(domain: str) -> list[str]:
+    """Run Amass in Docker and return discovered subdomains."""
 
+    domain = normalize_host(domain)
+
+    command = [
+        "docker",
+        "run",
+        "--rm",
+        "owaspamass/amass:latest",
+        "enum",
+        "-d",
+        domain,
+    ]
+
+    try:
+        result = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            timeout=300,
+        )
+
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(
+            f"Amass timed out for {domain}"
+        ) from exc
+
+    if result.returncode != 0:
+        raise RuntimeError(
+            f"Amass failed for {domain}: {result.stderr.strip()}"
+        )
+
+    pattern = re.compile(
+        rf"(?<![A-Za-z0-9.-])(?:[A-Za-z0-9-]+\.)*{re.escape(domain)}(?![A-Za-z0-9.-])",
+        re.IGNORECASE,
+    )
+
+    subdomains = set()
+
+    for host in pattern.findall(result.stdout):
+        host = normalize_host(host)
+
+        if host == domain or host.endswith("." + domain):
+            subdomains.add(host)
+
+    return sorted(subdomains)
 def run(
     targets: list[str],
     mode: str,
     scope_file: str,
-) -> dict:
-    """Run passive discovery, merge sources and remove duplicates."""
+    out: str,
+    **opts
+) -> int:
+    """Run passive discovery and write results to a JSON file."""
 
     if mode not in {"ctf", "audit"}:
         raise ValueError("mode must be 'ctf' or 'audit'")
@@ -789,7 +833,20 @@ def run(
     if not logger.handlers:
         logger = setup_logging()
 
+        # CTF mode warns about out-of-scope targets but continues.
+    if mode == "ctf":
+        for target in targets:
+            if not host_in_scope(target, scope_entries):
+                logger.warning(
+                    "Target outside scope: %s. CTF mode continues.",
+                    target,
+                )
+
     certspotter_key = load_certspotter_key()
+    chaos_key = load_chaos_key()
+
+    if not chaos_key:
+        logger.info("Chaos skipped: API key not configured")
 
     if not certspotter_key:
         logger.info(
@@ -872,7 +929,41 @@ def run(
                     target,
                     exc,
                 )
+        # Source: Chaos
+        if chaos_key:
+            try:
+                for host in run_chaos(target, chaos_key):
+                    host = normalize_host(host)
 
+                    if host == target or host.endswith("." + target):
+                        discovered.setdefault(host, set()).add("chaos")
+
+            except (RuntimeError, OSError) as exc:
+                logger.warning(
+                    "Chaos failed for %s: %s",
+                    target,
+                    exc,
+                )
+        # Amass: enabled only in extended CTF mode.
+        if opts.get("extended", False):
+            if mode != "ctf":
+                raise ValueError(
+                    "Amass extended mode is only allowed in CTF"
+                )
+
+            try:
+                for host in run_amass(target):
+                    host = normalize_host(host)
+
+                    if host == target or host.endswith("." + target):
+                        discovered.setdefault(host, set()).add("amass")
+
+            except (RuntimeError, OSError) as exc:
+                logger.warning(
+                    "Amass failed for %s: %s",
+                    target,
+                    exc,
+                )
         # Merge results from every source.
         for host, sources in discovered.items():
 
@@ -924,12 +1015,34 @@ def run(
         except (RuntimeError, OSError) as exc:
             logger.warning("dnsx failed: %s", exc)
 
+    # Remove hostnames that could not be resolved.
+    unresolved_hosts = [
+        host
+        for host, record in results_by_host.items()
+        if not record["ips"]
+    ]
+
+    for host in unresolved_hosts:
+        logger.warning(
+            "Skipping %s: no IP address resolved",
+            host
+        )
+        del results_by_host[host]
+
     results = [
         results_by_host[host]
         for host in sorted(results_by_host)
     ]
 
-    return {"results": results}
+    output_path = Path(out)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    with output_path.open("w", encoding="utf-8") as file:
+        json.dump(results, file, indent=2)
+        file.write("\n")
+
+    logger.info("wrote %d records to %s", len(results), output_path)
+    return 0
 
 # ---------------------------------------------------------
 # CLI
@@ -1126,45 +1239,16 @@ def main() -> int:
         # Run Dev2
         # -------------------------------------------------
 
-        output = run(
+        return run(
             targets,
             args.mode,
-            args.scope
+            args.scope,
+            args.out,
+            rate=rate,
+            threads=threads,
+            override=args.override,
+            extended=args.extended,
         )
-
-        # -------------------------------------------------
-        # Write JSON
-        # -------------------------------------------------
-
-        output_path = Path(args.out)
-
-        output_path.parent.mkdir(
-            parents=True,
-            exist_ok=True
-        )
-
-        with output_path.open(
-            "w",
-            encoding="utf-8"
-        ) as file:
-
-            # dev2.json must be an array
-            # of host records.
-            json.dump(
-                output["results"],
-                file,
-                indent=2
-            )
-
-            file.write("\n")
-
-        logger.info(
-            "wrote %d records to %s",
-            len(output["results"]),
-            output_path
-        )
-
-        return 0
 
     except Exception as exc:
 

@@ -1,5 +1,17 @@
 # Dev3: active scanning and probing
 
+## Handoff to offline Recon
+
+Follow the [Dev3 handoff](../offline/handoff/maintainers.md#dev3--service-records)
+to turn saved service records into a report. From the CSC checkout root,
+install with `python -m pip install ./offline` and run
+`python offline/examples/three-host/verify.py`. The demo joins an IPv6
+service from two saved sources and reports it once. See the
+[processed service fixture](../offline/examples/three-host/csc-exports/dev3.json)
+for the CSC export shape.
+
+## Existing producer
+
 This branch probes live hosts. It takes the subdomain list from Dev2 and returns open ports, service names, web titles, tech fingerprints, and found paths. It is the only branch that sends packets to ports or requests paths that may not exist.
 
 Stack for this branch: Python, naabu to find ports, nmap to fingerprint services, httpx to probe HTTP, ffuf to fuzz paths, all packed in Docker so it runs the same on any Linux laptop.

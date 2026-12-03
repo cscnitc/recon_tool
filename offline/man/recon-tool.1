@@ -183,10 +183,13 @@ recon report \-\-out-dir out/run-EXAMPLE \-\-overwrite
 .SH MODULE COMMANDS
 .TP
 .B recon dns
-Clean up saved DNS records. Run recon dns \-\-help for options.
+Clean up saved DNS records.
 .TP
 .B recon analyze
-Read saved URLs and scripts. Run recon analyze \-\-help for options.
+Read saved URLs and scripts.
+Both helpers take \-\-in TARGETS, \-\-scope SCOPE, \-\-mode audit or ctf,
+\-\-artifact FILE for the saved input, and \-\-out FILE for processed JSON.
+Run either helper with \-\-help for usage.
 .TP
 .B recon merge
 Build a report from the processed files in a run directory.

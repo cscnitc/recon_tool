@@ -1,0 +1,303 @@
+.TH RECON-TOOL 1 "November 2026" "recon-tool" "User Commands"
+.SH NAME
+recon, recon-tool \- validate and report on saved reconnaissance artifacts
+.SH SYNOPSIS
+.B recon
+.RI [ check | run | report | diff ]
+.RI [ options ]
+.br
+.B recon \-\-ctf
+.I SCOPE_FILE
+.br
+.B recon \-\-audit
+.I SCOPE_FILE
+.SH DESCRIPTION
+The integrated workflow uses Python 3.11 or newer on Linux.
+Install the command with pip install . from the checkout.
+It uses saved artifacts and optionally checks a single HTTP endpoint on
+127.0.0.1. The stages run in order: DNS normalization, service record
+validation, URL and JavaScript analysis, then report generation.
+.TP
+.B check
+The default command. Verify the target list, scope, artifact paths and
+loopback eligibility. Print the resolved settings and target count as JSON.
+The command opens the artifact files to verify readability.
+.RB Use " run " to validate their contents.
+.TP
+.B run
+Process the supplied stage artifacts. Print the new run directory under out_dir.
+The tools folder contains a summary per supplied export. Text is the default.
+The report directory includes report.txt, JSON, CSV, Markdown, and the run
+manifest. The terminal shows up to 20 hosts. Read report.txt for all hosts. The manifest records
+input and report hashes, stage status, and elapsed time for the three input stages. A failed stage writes
+failure.json with its name and diagnostic when the run directory is writable.
+.TP
+.B report
+Read passive-results.json, active-results.json and api-findings.json from
+out_dir and write to out_dir/report. The older numbered filenames also work.
+If both names exist, the new processed filename takes precedence. To regenerate a particular run, pass its directory
+via \-\-out-dir. This command preserves compatible older processed records
+and logs invalid rows as rejected.
+.SH OPTIONS
+.TP
+.BI \-\-import-workers " N"
+Read independent saved exports in parallel within each stage.
+Accepts 1 through 8. Defaults to 2 in audit and 4 in CTF.
+The TOML key is import_workers. A stage can override it in TOML. An explicit
+flag applies to every stage in the current run.
+.TP
+.BI \-\-output-format " text|json|markdown|csv"
+Choose what run and report print. Text is the default.
+The other formats put only the selected report on stdout.
+The TOML key is output_format. An unsupported TOML value warns and uses
+the next supported default. The full bundle is always saved.
+Quiet mode suppresses the printout.
+.TP
+.B \-\-overwrite
+Use with report or merge to replace existing report files. It preserves
+inputs, tool summaries, stage files, and checkpoints.
+.TP
+.BI \-\-ctf " SCOPE_FILE"
+Run in CTF mode using the supplied scope file. This sets mode and scope.
+.TP
+.BI \-\-audit " SCOPE_FILE"
+Run in audit mode using the supplied scope file. This sets mode and scope.
+.TP
+.BI \-\-config " PATH"
+Read TOML from PATH. The implicit path is recon.toml in the current directory.
+.TP
+.BI \-\-profile " NAME"
+Select a named TOML profile.
+.TP
+.BI \-\-in " PATH"
+Read newline-separated hostnames, IPv4 or IPv6 addresses and CIDRs. The default target
+limit is 100,000 and the runner bounds range expansion.
+.TP
+.BI \-\-scope " PATH"
+Read scope entries from PATH. A hostname entry authorizes the hostname
+and its subdomains. IPv4 and IPv6 addresses and CIDRs are accepted.
+Input and scope files support # comments.
+.TP
+.BI \-\-out-dir " PATH"
+Set the output directory.
+.TP
+.BI \-\-mode " audit|ctf"
+Set the profile mode. Both modes require scoped targets.
+Audit imports require empty Dev3 dirs arrays.
+.TP
+.BI \-\-artifacts " PATH"
+Set the input directory required by check and run.
+.TP
+.BI \-\-health-port " PORT"
+Enable a fixed HTTP GET to 127.0.0.1:PORT/. Use ports 1 through 65535 and
+include 127.0.0.1 in input and scope. Requests use a three-second socket
+timeout and require a 2xx response. Redirects are rejected.
+.TP
+.BR \-h ", " \-\-help
+Display command and option help.
+.SH CONFIGURATION
+The TOML top level accepts default_profile, defaults, and profiles.
+Settings apply in this order: built-in defaults, the defaults table, the
+selected profile, and explicit CLI flags. With no TOML file, supply
+\-\-in, \-\-mode, \-\-scope and \-\-out-dir.
+Paths in TOML are relative to the TOML file. CLI paths are relative to the
+working directory.
+.PP
+Table keys input, scope, out_dir and artifacts are path strings. Their built-in
+values are targets.txt, scope.txt and out for the first three. Mode is
+the string audit (default) or ctf. The optional health_port is an integer.
+.PP
+.nf
+default_profile = "local"
+[defaults]
+input = "targets.txt"
+scope = "scope.txt"
+out_dir = "out"
+[profiles.local]
+mode = "audit"
+artifacts = "artifacts"
+.fi
+.SH ARTIFACT SCHEMAS
+All input files contain JSON. Supply an empty array for a valid stage with
+zero observations. Every input record host must be in the target list.
+.TP
+.B passive-results.json
+Array of objects with host and ips (an array of IPv4 or IPv6 string values).
+The upstream {"results": [...]} wrapper is also accepted. An unresolved
+host is recorded in diagnostics and omitted from normalized records.
+.TP
+.B active-results.json
+Array of objects with host, ip (an IP address string or empty), port (integer
+1 through 65535), service (string), http (object or null), and dirs
+(array of strings). Empty dirs are required in audit and whenever http
+is null. Optional banner and source_tool are strings. Optional http.tech
+is an array of strings.
+.TP
+.B api-findings.json
+Array of objects with host, optional urls (strings) and optional scripts
+(relative UTF-8 files inside the artifact directory). The analyzer collects
+quoted local path references and query parameter names. Secret hints are
+generic. The Markdown report contains aggregate counts.
+.SH EXIT STATUS
+.TP
+.B 0
+Requested command succeeded.
+.TP
+.B 1
+A required processing stage failed during run. See stderr and failure.json.
+.TP
+.B 2
+Invalid arguments, configuration or prerequisites. Standalone report also
+uses this status for missing input files or write errors.
+.SH TROUBLESHOOTING
+.TP
+.B Out-of-scope target
+Compare the target list with the exact hosts, domains and ranges approved
+in the scope file. Both profiles enforce scope on the integrated runner.
+.TP
+.B Missing or unreadable input
+Use the path shown in the diagnostic. Compare that path with the TOML
+location or current working directory as appropriate. Check file access and
+the three expected names.
+.TP
+.B Invalid or degraded stage
+Open failure.json in the printed run directory and inspect the relevant
+artifact row. For an audit directory-findings error, supply audit results
+with empty dirs.
+.TP
+.B Loopback failure
+Confirm the local service is listening on the configured port and returning
+a 2xx response to /. Check local permissions and the reported network error.
+.TP
+.B Report publication failed
+Confirm the output path is writable and has available disk space.
+For completed runs, use the timestamp and hashes in run-meta.json.
+.SH EXAMPLES
+.nf
+recon check \-\-config recon.toml
+recon run \-\-profile local
+recon report \-\-out-dir out/run-EXAMPLE \-\-overwrite
+.fi
+.SH MODULE COMMANDS
+.TP
+.B recon dns
+Clean up saved DNS records. Run recon dns \-\-help for options.
+.TP
+.B recon analyze
+Read saved URLs and scripts. Run recon analyze \-\-help for options.
+.TP
+.B recon merge
+Build a report from the processed files in a run directory.
+Use recon merge \-\-in RUN_DIR \-\-out REPORT_DIR.
+Run recon merge \-\-help for options.
+.PP
+Use passive-results.json, active-results.json and api-findings.json for new inputs.
+Each also accepts a .jsonl form. Older filenames still work.
+.SH SNAPSHOTS AND RESUME
+Each report also includes report.csv and snapshot.json. Snapshots use
+versioned host, address, service, alias and endpoint identities.
+.TP
+.BR diff " \-\-baseline OLD \-\-candidate NEW"
+Print the added, removed and changed entities as JSON. OLD and NEW are
+snapshot.json files. This command runs without TOML.
+.TP
+.BI \-\-resume " RUN_ID"
+Continue an incomplete artifact run in out_dir. The runner reuses a stage
+when its input, output, and referenced script hashes match. Use the
+original configuration. Completed runs retain their snapshots.
+.SH COLLECTION AND OUTPUT OPTIONS
+.TP
+.BI \-\-collection " artifact|loopback"
+Select local artifact processing or a fixed loopback health check.
+TOML accepts the same values in collection. A loopback check requires
+health_port. Existing health_port-only configurations still select loopback.
+.TP
+.BI \-\-exclude " PATH"
+Read explicit excluded hostnames, domains and IP ranges, one per line.
+The corresponding TOML key is exclude. Exclusions take precedence over
+allowlist matches.
+.TP
+.B \-\-quiet
+Suppress progress and the terminal preview. The text report is still saved. Result data for check and diff and error
+messages remain available.
+.TP
+.B \-\-verbose
+Log per-stage processing or checkpoint reuse to standard error.
+.PP
+Dev2 rows may declare an optional array of direct aliases. Include each
+alias in the target list and scope. Stage errors use a stable diagnostic
+code in failure.json, including NETWORK_TIMEOUT, LOOPBACK_UNREACHABLE,
+HTTP_THROTTLED, HTTP_STATUS, PERMISSION_DENIED, FILE_IO, INVALID_ARTIFACT,
+and REPORT_FAILED.
+
+.SH COLLECTOR FORMATS AND RECOVERY
+Each stage accepts its JSON array or JSONL with one object per line.
+Provide one format per stage. The artifact size limit is 16 MiB.
+Supplied JavaScript files are capped at 2 MiB and service banners at 4096
+bytes. The optional Dev3 banner_base64 input is decoded to sanitized text.
+.TP
+.BI \-\-health-retries " 0|1|2"
+Set the number of loopback retries after timeouts or HTTP 429/503.
+The default is two. The TOML key is health_retries. The policy uses
+bounded jitter and honors Retry-After up to five seconds.
+.TP
+.B \-\-stream-targets
+Use with check to validate a target file incrementally. Output counts
+include duplicate entries and the command sends zero network requests.
+Normal runs use the configured distinct target limit and dual-stack schema.
+.TP
+.B \-\-strict-hash
+Include parser implementation hashes in the checkpoint stage signature.
+The stage contract version and artifact integrity hashes apply in all modes.
+.PP
+SIGINT and SIGTERM finish the current local stage, then return 130 or 143,
+respectively. Resume an incomplete artifact run by passing its run ID.
+Version-1 checkpoints require a fresh run. Version-2 checkpoints reuse
+verified artifacts under the new filenames. Snapshot IDs stay the same.
+
+.SH OFFLINE IMPORTS AND DIFF REPORTS
+Besides the canonical JSON and JSONL stage files, use subfinder.txt or
+subfinder.jsonl and amass.txt or amass.jsonl for discovered names.
+Use dns.json or dns.jsonl with name, type and value fields.
+Use nmap.xml and httpx.jsonl for saved service observations.
+External DTD and entity declarations are rejected. Imported URLs are data.
+.TP
+.BI \-\-max-targets " COUNT"
+Set the maximum number of distinct targets in an ordinary run.
+The default is 100000. TOML uses max_targets. Reporting currently holds the
+normalized findings in memory.
+.TP
+.BI \-\-diff-format " json|markdown|text"
+Select structured JSON, Markdown summaries or terminal text.
+.TP
+.BI \-\-expiry-days " DAYS"
+Review supplied certificate expiry dates within this many days.
+The default is 30. An already expired certificate is marked high attention.
+
+.SH TOOL SUMMARY SETTINGS
+Set tool_output_format in defaults or the selected profile. Set output_format
+under stages.passive_recon, stages.active_recon or stages.api_analysis to
+change a stage default. A section like stages.active_recon.tools.nmap
+overrides it for one source. Valid summary formats are text, json and csv.
+Unsupported choices warn on stderr and in run-meta.json. The next supported
+setting or text is used. Import formats such as Nmap XML are independent
+of the supported summary formats.
+
+.SH CTF PROFILE AND OPTIONAL API INPUT
+Run recon \-\-ctf scope.txt \-\-profile ctf to use the sample text-first profile.
+The CTF shortcut sets mode and scope for a single run.
+The overwrite flag applies to report and merge only.
+Recon stages the bundle and publishes its manifest last.
+If publication fails or is interrupted, the old report is restored immediately
+or on the next report operation.
+API coverage carries over only when the processed input hashes match.
+.PP
+Passive and active input files are required. API inputs are optional.
+Recon analyzes supplied URLs or scripts even without an HTTP observation.
+With no API input, the manifest records coverage as unavailable when HTTP
+was observed, or not applicable to the supplied data otherwise.
+.PP
+Set read_retries under a tool section to retry temporary export read errors.
+The range is 0 to 2 and the default is 0. See import_attempts in the manifest.
+Invalid input, missing files and permission errors are not retried.
+The health_retries setting controls the loopback HTTP check independently.

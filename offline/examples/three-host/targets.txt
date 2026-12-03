@@ -1,0 +1,4 @@
+portal.example.test
+shop.example.test
+shell.example.test
+2001:db8::11

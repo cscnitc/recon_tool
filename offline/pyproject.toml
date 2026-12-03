@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "csc-recon-offline"
+version = "0.1.0"
+description = "Turn saved DNS, service, URL, and script results into reports."
+readme = "README.md"
+requires-python = ">=3.11"
+
+[project.scripts]
+recon = "recon_offline.dev1.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["recon_offline*"]

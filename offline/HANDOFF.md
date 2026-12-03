@@ -1,5 +1,8 @@
 # Hand off saved results to Recon
 
+Use the [team integration handoff](handoff/README.md) for the full walkthrough,
+role guides, and branch review checklist.
+
 Run `recon run` for saved inputs. Run `recon merge` for files that already
 contain processed CSC findings. See the [three-host fixture](examples/three-host).
 

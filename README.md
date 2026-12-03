@@ -25,6 +25,11 @@ To combine processed CSC exports directly:
 recon merge --in "$fixture/csc-exports" --out "$demo/merged"
 ```
 
+## Integrate with a CSC branch
+
+Start with the [team handoff](offline/handoff/README.md). It has role guides,
+a review checklist, and steps for reproducing both demo paths.
+
 ## How a run works
 
 `recon check` validates the project files. `recon run` checks scope before

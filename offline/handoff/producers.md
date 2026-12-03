@@ -63,6 +63,10 @@ For `merge`, use `dev4.json` as a processed array. Include `host` and
 ]
 ```
 
+CSC Dev4 may supply parameter strings with values and structured-looking
+secret hints as strings. Use an approved or redacted copy for shared demos.
+The processed merge preserves those fields as supplied.
+
 Use this processed shape with `merge` to carry those fields into structured
 reports. Use `urls` and script files with `run` to derive them again from
 saved inputs. Compare the [raw input](../examples/three-host/artifacts/api-findings.json)

@@ -1,80 +1,95 @@
 # CSC Recon
 
-Use `recon` to turn saved DNS, service, URL, and JavaScript exports into reports.
-Install the offline package from this checkout on Linux with Python 3.11 or newer
-and its standard `sqlite3` module.
+`recon` turns saved DNS, service, URL, and JavaScript exports into a readable
+asset report and a snapshot you can compare with a later run.
+
+**Targets and scope → saved passive results → saved active results → saved JS/API inputs → reports and snapshots**
+
+Use `recon run` to process saved inputs and `recon merge` to combine
+already-processed CSC exports. The optional HTTP health check uses
+`127.0.0.1`. The offline package imports results from producer tools.
+
+## Install and try the demo
+
+Use Linux and Python 3.11 or newer with SQLite support. From a CSC checkout:
 
 ```sh
 python3 -m venv .venv
 . .venv/bin/activate
 python -m pip install ./offline
-demo=$(mktemp -d)
 fixture="$PWD/offline/examples/three-host"
+demo=$(mktemp -d)
 recon check --config "$fixture/recon.example.toml"
 recon run --config "$fixture/recon.example.toml" --out-dir "$demo"
 cat "$demo"/run-*/report/report.txt
 ```
 
-Expect **3 hosts, 3 services, and 2 URLs**. The shop’s IPv6 service appears once
-despite being present in two exports. Both web hosts have `/api/shared` in their
-JavaScript findings. The SSH-only host has no API findings.
+Expect **3 hosts, 3 services, and 2 URLs**. The shop's IPv6 service appears
+once across two exports. Both web hosts retain the shared JavaScript path.
+The demo needs no scanner binaries or API keys.
 
-To combine processed CSC exports directly:
+For a release install, download the wheel, `SHA256SUMS`, and the demo ZIP from
+[CSC releases](https://github.com/cscnitc/recon_tool/releases) once a release is
+published. In that directory, create and activate a virtual environment as above:
 
 ```sh
-recon merge --in "$fixture/csc-exports" --out "$demo/merged"
+sha256sum -c SHA256SUMS
+python -m pip install ./csc_recon_offline-*.whl
+unzip csc-recon-demo-*.zip
+python three-host/verify.py
 ```
 
-## Integrate with a CSC branch
+## Run your own project
 
-Start with the [team handoff](offline/handoff/README.md). It has role guides,
-a review checklist, and steps for reproducing both demo paths.
+Copy [the sample TOML](offline/recon.example.toml) to `recon.toml`. Add
+`targets.txt`, an allowlist in `scope.txt`, and saved files under `artifacts/`.
+Use [the input guide](offline/HANDOFF.md) for accepted names and fields.
 
-## How a run works
-
-`recon check` validates the project files. `recon run` checks scope before
-reading saved exports. It imports passive results, imports saved services,
-analyzes URLs and scripts, and publishes reports in that order. Within a
-stage, workers can read independent files in parallel.
-
-Audit and CTF both enforce scope. CTF can import saved directory findings
-that audit rejects. The offline runner reads files. Its optional HTTP check
-uses `127.0.0.1`.
-
-Each run writes stage files, checkpoints, `tools/` summaries, and a `report/`
-bundle. Use `recon diff` for snapshot changes and `recon report --overwrite`
-to rebuild a bundle from its processed inputs. Run `recon --help` for options
-and see the [manual](offline/man/recon-tool.1) for formats and exit codes.
-
-## Where to make changes
-
-| Area | Owner and location |
+| To do this | Use |
 | --- | --- |
-| Shared docs, examples, and CI | **main** maintains this guide, the fixture, and the offline checks. |
-| Config, scope preflight, scheduling, and resume | **dev1** owns the runner under `offline/recon_offline/dev1/`. |
-| Passive exports | **dev2** owns discovery inputs. The offline package has its own saved-data normalizer. |
-| Service exports | **dev3** owns service records and the isolated offline validator. |
-| URL and JavaScript exports | **dev4** owns endpoint inputs. The offline package reads saved URLs and scripts. |
-| Merge, reporting, and snapshots | **dev5** owns reporting under `offline/recon_offline/dev5/`. |
+| Validate paths and scope | `recon check --config recon.toml` |
+| Process saved inputs | `recon run --profile local` or `recon run --profile ctf` |
+| Combine processed CSC files | `recon merge --in processed --out report` |
+| Rebuild a report | `recon report --out-dir out/run-EXAMPLE --overwrite` |
+| Compare two snapshots | `recon diff --baseline old/snapshot.json --candidate new/snapshot.json` |
 
-- `contracts.md` and `schemas/` describe the existing CSC module contract and examples.
-- `offline/` contains the installable package, example config, manual, and tests.
-- `offline/examples/three-host/` contains raw inputs and processed CSC exports.
-- `offline/benchmarks/` measures the passive and mixed offline workloads.
-- `.github/workflows/offline-ci.yml` tests the package and installed CLI.
+| Common flags | What they control |
+| --- | --- |
+| `--config`, `--profile` | Select the TOML file and its settings. Explicit CLI values override TOML for that run. |
+| `--in`, `--scope`, `--exclude` | Select the target list, allowlist, and optional exclusions. Exclusions win in audit and CTF. |
+| `--import-workers` | Read independent files within a stage in parallel. Default is 2 in audit and 4 in CTF. |
+| `--output-format`, `--quiet` | Choose or suppress terminal report output. The bundle is still saved. |
+| `--resume`, `--overwrite` | Resume an incomplete artifact run, or replace a bundle with `report` or `merge`. |
 
-Dev2 and Dev4 can use the [export handoff](offline/HANDOFF.md) to see which
-fields to write and how to test them. The existing CSC module commands and
-flags follow the [team contract](contracts.md).
+Each run writes processed stage files, a checkpoint, per-export `tools/`
+summaries, and a `report/` bundle. Start with `report.txt` for people,
+`report.json` or `report.csv` for data, and `snapshot.json` for comparisons.
+`report.md` summarizes the run and `run-meta.json` records hashes, coverage,
+and diagnostics. See the [manual](offline/man/recon-tool.1) for every flag,
+format, and exit code.
 
-## Run the checks
+## Find the right owner
+
+| Branch | Owns | Tools in branch code and the offline handoff |
+| --- | --- | --- |
+| `main` | Integrated CLI, docs, examples, and release checks | Installs `recon` from `offline/`. |
+| `dev1` | Config, scope, stage order, and checkpoints | The installed runner imports saved files and groups them by stage. |
+| `dev2` | Passive discovery and DNS | Branch code includes Subfinder, dnsx, crt.sh, Cert Spotter, Chaos, and Amass. `recon` reads passive JSON/JSONL, saved Subfinder and Amass lists, and DNS exports. |
+| `dev3` | Active service observations | Branch code includes Naabu, Nmap, httpx, ffuf, and optional Masscan and Feroxbuster support. `recon` reads service JSON/JSONL, Nmap XML, and httpx JSONL. |
+| `dev4` | JavaScript and API observations | Branch code includes gau, waybackurls, Katana, LinkFinder, and SecretFinder integrations. `recon` reads saved URL lists and local scripts, or merges processed JS/API fields. |
+| `dev5` | Reporting and snapshots | The installed reporter uses temporary SQLite indexes, writes text/JSON/CSV/Markdown, and can recover a partially published bundle. |
+
+The tool list describes the producer branch code reviewed for this release.
+A combined producer runner and dashboard are roadmap work. The existing
+module flags and native JSON contracts live in the [CSC contract](contracts.md).
+
+Start contributing with the [team handoff](offline/handoff/README.md).
+The installable code lives in `offline/recon_offline/`, the demo in
+`offline/examples/`, and the tests and benchmarks in `offline/tests/`
+and `offline/benchmarks/`.
 
 ```sh
 python offline/examples/three-host/verify.py
 (cd offline && python -m unittest discover -s tests -q)
 python offline/benchmarks/report_memory.py --workload mixed
 ```
-
-The demo checks both modes and two worker counts from a temporary directory.
-The benchmark checks exact finding counts and matching snapshot hashes at
-1,000 and 10,000 hosts. It reports elapsed time and peak memory and uses GNU time.

@@ -10,7 +10,7 @@ contain processed CSC findings. See the [three-host fixture](examples/three-host
 | --- | --- | --- |
 | Dev2 | `passive-results.json`, `.jsonl`, or `dev2.json`. Use `host` and `ips` (an array), plus optional `aliases`, `dns`, or `discovered`. Discovery and DNS tool exports can also be added. | `dev2.json` as a processed array. Each row needs a host and its IP array. |
 | Dev3 | `active-results.json`, `.jsonl`, or `dev3.json`. Use `host`, `ip`, `port`, `service`, `http`, and `dirs`. Saved `nmap.xml` and `httpx.jsonl` can accompany it. Leave `dirs` empty for audit. | `dev3.json` as a processed array. Keep the same service fields and provenance. |
-| Dev4 | `api-findings.json`, `.jsonl`, or `dev4.json`. Use `host` and optional `urls` and `scripts` arrays. Script paths are relative to the artifacts folder. | `dev4.json` as a processed array. Each row needs `host` and `urls`. Optional string arrays `js_endpoints`, `params`, and `secrets_hint` carry through to structured reports. |
+| Dev4 | `api-findings.json`, `.jsonl`, or `dev4.json`. Use `host` and optional `urls` and `scripts` arrays. Script paths are relative to the artifacts folder. | `dev4.json` as a processed array. Each row needs `host` and `urls`. Optional `js_endpoints`, `params`, and `secrets_hint` are string arrays. Reports keep endpoint paths and parameter names and replace secret hints with a generic marker. |
 
 For `run`, list every record host in the targets and allowlist files. List
 IP-only service hosts there too. Exclusions win in both modes. Supply at least
@@ -22,6 +22,10 @@ legacy JSON/JSONL file per stage.
 It requires all three processed arrays. Use `[]` for a stage with no records.
 It reports rejected rows in the manifest. Keep the exports together with their
 original scope and run context.
+
+Use `merge` for precomputed JS/API findings. `run` rejects inputs that
+contain these findings and points to the merge command. Processed API
+reports omit query values and raw secret text. Source files stay intact.
 
 Dev4 can try both paths using the [raw scripts](examples/three-host/artifacts)
 and [processed CSC files](examples/three-host/csc-exports). The demo checks that

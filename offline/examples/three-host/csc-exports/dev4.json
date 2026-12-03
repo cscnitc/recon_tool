@@ -1,4 +1,17 @@
 [
-  {"host": "portal.example.test", "urls": ["/portal"], "js_endpoints": ["/api/portal", "/api/shared"], "params": ["portalId"]},
-  {"host": "shop.example.test", "urls": ["/shop"], "js_endpoints": ["/api/shared", "/api/shop"], "params": ["shopId"]}
+  {
+    "host": "portal.example.test",
+    "urls": ["https://portal.example.test/portal?portalId=fixture"],
+    "js_endpoints": ["/portal.js -> /api/portal?portalId=fixture", "/api/shared"],
+    "params": ["portalId=fixture"],
+    "secrets_hint": ["{\"type\":\"demo\",\"value\":\"synthetic-fixture-value\",\"location\":\"/portal.js\"}"],
+    "source_tool": "gau+LinkFinder+SecretFinder"
+  },
+  {
+    "host": "shop.example.test",
+    "urls": ["/shop"],
+    "js_endpoints": ["/api/shared", "/api/shop"],
+    "params": ["shopId=fixture"],
+    "source_tool": "waybackurls+LinkFinder"
+  }
 ]

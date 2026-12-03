@@ -26,7 +26,7 @@ from recon_offline.dev5.tool_summary import write_tool_summary
 STAGE_CONTRACTS = {
     "passive_recon": (2, "dev2/dev2.py"),
     "active_recon": (2, "dev3/artifacts.py"),
-    "api_analysis": (1, "dev4/analysis.py"),
+    "api_analysis": (2, "dev4/analysis.py"),
 }
 ROOT = Path(__file__).resolve().parents[1]
 

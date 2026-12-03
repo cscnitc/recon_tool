@@ -34,6 +34,8 @@ their JSONL forms. Supply only one of these primary files. You can add
 
 Compare with the [saved passive input](../examples/three-host/artifacts/passive-results.json)
 and the [processed Dev2 example](../examples/three-host/csc-exports/dev2.json).
+Expected result for the shop is one host record with address `2001:db8::11`
+and one joined HTTPS service on port 8443.
 
 ## Dev4 · API and JavaScript
 
@@ -63,14 +65,17 @@ For `merge`, use `dev4.json` as a processed array. Include `host` and
 ]
 ```
 
-CSC Dev4 may supply parameter strings with values and structured-looking
-secret hints as strings. Use an approved or redacted copy for shared demos.
-The processed merge preserves those fields as supplied.
+CSC Dev4 may supply parameter strings with values and JSON-encoded secret
+hints. The report keeps endpoint paths and parameter names. It strips query
+values and replaces supplied secret details with a generic hint. Source
+files stay intact. Use approved fixtures for shared demos.
 
-Use this processed shape with `merge` to carry those fields into structured
-reports. Use `urls` and script files with `run` to derive them again from
-saved inputs. Compare the [raw input](../examples/three-host/artifacts/api-findings.json)
-and the [processed Dev4 example](../examples/three-host/csc-exports/dev4.json).
+Try the [raw input](../examples/three-host/artifacts/api-findings.json)
+with `run` and the [processed Dev4 example](../examples/three-host/csc-exports/dev4.json)
+with `merge`. Expected result is `/api/shop` and `/api/shared` under
+`shop.example.test`, with parameter name `shopId`. The portal's copy of
+`/api/shared` stays under the portal host. The synthetic value in the
+processed fixture must stay out of report files and console output.
 
 ## Check before handing off
 

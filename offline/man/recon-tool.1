@@ -14,7 +14,6 @@ recon, recon-tool \- validate and report on saved reconnaissance artifacts
 .SH DESCRIPTION
 The integrated workflow uses Python 3.11 or newer on Linux.
 From the CSC checkout, install with python -m pip install ./offline.
-For a release wheel, verify its checksum and install it with pip.
 Python must include the standard sqlite3 module.
 It uses saved artifacts and optionally checks a single HTTP endpoint on
 127.0.0.1. The stages run in order: DNS normalization, service record
@@ -195,6 +194,10 @@ Run either helper with \-\-help for usage.
 Build a report from the processed files in a run directory.
 Use recon merge \-\-in RUN_DIR \-\-out REPORT_DIR.
 Run recon merge \-\-help for options.
+For already-processed API findings, use merge. Reports keep endpoint
+paths and parameter names, remove query values, and replace supplied
+secret details with a generic hint. Raw input to run uses URLs and
+optional local script paths.
 .PP
 Use passive-results.json, active-results.json and api-findings.json for new inputs.
 Each also accepts a .jsonl form. Older filenames still work.

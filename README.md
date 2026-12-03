@@ -1,45 +1,53 @@
 # CSC Recon
 
-`recon` turns saved DNS, service, URL, and JavaScript exports into a readable
-asset report and a snapshot you can compare with a later run.
+CSC Recon is a team project for scoped reconnaissance and asset reporting.
+The goal is to carry findings from target scope through passive discovery,
+service observations, and JS/API analysis into one report.
 
-**Targets and scope → saved passive results → saved active results → saved JS/API inputs → reports and snapshots**
+**Dev1 scope and coordination → Dev2 passive discovery → Dev3 service observations → Dev4 JS/API analysis → Dev5 reporting**
 
-Use `recon run` to process saved inputs and `recon merge` to combine
-already-processed CSC exports. The optional HTTP health check uses
-`127.0.0.1`. The offline package imports results from producer tools.
+| Owner | Role | Handoff |
+| --- | --- | --- |
+| Dev1 | Validate targets and scope. Coordinate stages. | Approved targets, run settings, and output paths. The saved-input runner handles this demo. |
+| Dev2 | Discover hosts and resolve addresses in the producer branch. | `dev2.json` with host and IP records. |
+| Dev3 | Produce service and HTTP observations in the producer branch. | `dev3.json` with host, address, port, service, and HTTP fields. |
+| Dev4 | Produce URL and JavaScript observations in the producer branch. | `dev4.json` with host, URLs, and any precomputed JS/API findings. |
+| Dev5 | Join and report findings under the correct host. | Text, JSON, CSV, Markdown, and a versioned snapshot. |
 
-## Install and try the demo
+The producer modules live on their team branches. The installable command in
+`offline/` covers the saved-export handoff and reporting. Its demo checks
+how those inputs join. The full producer chain remains an integration goal.
+See the [CSC contract](contracts.md) for the team interfaces and the
+[contributor handoff](offline/handoff/README.md) for ownership and verification.
 
-Use Linux and Python 3.11 or newer with SQLite support. From a CSC checkout:
+## Try the saved-export handoff
+
+Use Linux and Python 3.11 or newer with SQLite support. Clone the repo and
+run the example from the checkout root:
 
 ```sh
+git clone https://github.com/cscnitc/recon_tool.git
+cd recon_tool
 python3 -m venv .venv
 . .venv/bin/activate
 python -m pip install ./offline
+python offline/examples/three-host/verify.py
 fixture="$PWD/offline/examples/three-host"
 demo=$(mktemp -d)
-recon check --config "$fixture/recon.example.toml"
-recon run --config "$fixture/recon.example.toml" --out-dir "$demo"
-cat "$demo"/run-*/report/report.txt
+recon merge --in "$fixture/csc-exports" --out "$demo/report"
+cat "$demo/report/report.txt"
 ```
 
-Expect **3 hosts, 3 services, and 2 URLs**. The shop's IPv6 service appears
-once across two exports. Both web hosts retain the shared JavaScript path.
-The demo needs no scanner binaries or API keys.
+Expect **3 hosts, 3 services, and 2 URLs**. The demo also checks that both web
+hosts retain the shared JavaScript path and that the shop's duplicate IPv6
+service joins once in the saved-input run. It needs no scanner binaries or API
+keys.
 
-For a release install, download the wheel, `SHA256SUMS`, and the demo ZIP from
-[CSC releases](https://github.com/cscnitc/recon_tool/releases) once a release is
-published. In that directory, create and activate a virtual environment as above:
+Use `recon run` for saved observations and local script inputs. Use
+`recon merge` when Dev2–Dev4 have already produced their CSC JSON arrays.
+The optional HTTP health check is on `127.0.0.1`.
 
-```sh
-sha256sum -c SHA256SUMS
-python -m pip install ./csc_recon_offline-*.whl
-unzip csc-recon-demo-*.zip
-python three-host/verify.py
-```
-
-## Run your own project
+## Use your own saved exports
 
 Copy [the sample TOML](offline/recon.example.toml) to `recon.toml`. Add
 `targets.txt`, an allowlist in `scope.txt`, and saved files under `artifacts/`.
@@ -68,28 +76,15 @@ summaries, and a `report/` bundle. Start with `report.txt` for people,
 and diagnostics. See the [manual](offline/man/recon-tool.1) for every flag,
 format, and exit code.
 
-## Find the right owner
+## Find the code and contributor guides
 
-| Branch | Owns | Tools in branch code and the offline handoff |
-| --- | --- | --- |
-| `main` | Integrated CLI, docs, examples, and release checks | Installs `recon` from `offline/`. |
-| `dev1` | Config, scope, stage order, and checkpoints | The installed runner imports saved files and groups them by stage. |
-| `dev2` | Passive discovery and DNS | Branch code includes Subfinder, dnsx, crt.sh, Cert Spotter, Chaos, and Amass. `recon` reads passive JSON/JSONL, saved Subfinder and Amass lists, and DNS exports. |
-| `dev3` | Active service observations | Branch code includes Naabu, Nmap, httpx, ffuf, and optional Masscan and Feroxbuster support. `recon` reads service JSON/JSONL, Nmap XML, and httpx JSONL. |
-| `dev4` | JavaScript and API observations | Branch code includes gau, waybackurls, Katana, LinkFinder, and SecretFinder integrations. `recon` reads saved URL lists and local scripts, or merges processed JS/API fields. |
-| `dev5` | Reporting and snapshots | The installed reporter uses temporary SQLite indexes, writes text/JSON/CSV/Markdown, and can recover a partially published bundle. |
-
-The tool list describes the producer branch code reviewed for this release.
-A combined producer runner and dashboard are roadmap work. The existing
-module flags and native JSON contracts live in the [CSC contract](contracts.md).
-
-Start contributing with the [team handoff](offline/handoff/README.md).
-The installable code lives in `offline/recon_offline/`, the demo in
-`offline/examples/`, and the tests and benchmarks in `offline/tests/`
-and `offline/benchmarks/`.
+- `offline/recon_offline/` holds the shared saved-export workflow.
+- `offline/examples/` holds a raw-input demo and processed CSC fixtures.
+- `offline/tests/` and `offline/benchmarks/` cover the reporting package.
+- The [producer handoff](offline/handoff/producers.md) gives Dev2 and Dev4
+  their fixtures and expected findings. The [maintainer guide](offline/handoff/maintainers.md)
+  covers Dev1, Dev3, and Dev5.
 
 ```sh
-python offline/examples/three-host/verify.py
 (cd offline && python -m unittest discover -s tests -q)
-python offline/benchmarks/report_memory.py --workload mixed
 ```

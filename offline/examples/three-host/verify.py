@@ -72,8 +72,14 @@ def main():
                 raise ValueError(f"snapshot differs for {mode} with {workers} workers")
 
         merged = root / "merged"
-        run("merge", "--in", EXAMPLE / "csc-exports", "--out", merged)
-        check_bundle(merged)
+        terminal = run("merge", "--in", EXAMPLE / "csc-exports", "--out", merged)
+        if check_bundle(merged) != expected:
+            raise ValueError("processed CSC exports differ from the saved-input snapshot")
+        supplied_values = ("synthetic-fixture-value", "portalId=fixture", "shopId=fixture")
+        for value in supplied_values:
+            if value in terminal or any(value.encode() in path.read_bytes()
+                                        for path in merged.iterdir() if path.is_file()):
+                raise ValueError("processed report includes a supplied fixture value")
     print("Verified 3 hosts, 3 services, and 2 URLs across both modes and worker counts.")
     print("CSC merge preserved the saved JavaScript endpoints and parameter names.")
 

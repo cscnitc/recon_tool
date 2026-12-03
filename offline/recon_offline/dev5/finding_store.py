@@ -6,6 +6,7 @@ import sqlite3
 from recon_offline.dev1.stages import STAGE_FILES
 from recon_offline.dev3.artifacts import ip_literal
 from recon_offline.dev3.scope import normalized_name
+from recon_offline.dev4.analysis import report_observations
 
 STAGE_NAMES = tuple(STAGE_FILES)
 
@@ -52,6 +53,8 @@ class FindingStore:
                 address = None
                 if stage == "active_recon" and (row["ip"] or literal):
                     address = normalized_name(row["ip"] or host)
+                if stage == "api_analysis":
+                    row = report_observations(row, host)
                 yield stage_index, host, address, int(literal), json.dumps(row)
         self.db.executemany("INSERT INTO observations(stage,host,address,ip_only,body) VALUES (?,?,?,?,?)",
                             observations())

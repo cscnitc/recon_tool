@@ -72,3 +72,10 @@ python merge.py --in ./out --out ./report
 ```
 
 `targets.txt` is one host per line (not a JSON file). `merge.py --in` takes a directory holding `dev2.json/dev3.json/dev4.json`, while module `--out` takes a single JSON file.
+
+## Offline package
+
+The installed `recon` command has its own flags and TOML profiles for reading
+saved inputs. Use the [offline handoff](offline/HANDOFF.md) for its saved-input
+and processed-output contracts. The CSC module flags and record shapes above
+still apply to the existing team modules.

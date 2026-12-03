@@ -1,0 +1,74 @@
+name: Offline CLI checks
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: offline
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.11', '3.12', '3.13', '3.14']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Test the checkout
+        run: python -m unittest discover -s tests -q
+      - name: Build and install the wheel
+        run: |
+          python -m pip wheel --no-deps --wheel-dir "$RUNNER_TEMP/wheels" .
+          python -m venv "$RUNNER_TEMP/recon-venv"
+          "$RUNNER_TEMP/recon-venv/bin/python" -m pip install --no-deps "$RUNNER_TEMP"/wheels/*.whl
+          "$RUNNER_TEMP/recon-venv/bin/python" -m pip check
+      - name: Verify the installed package and run the demo
+        run: |
+          demo="$PWD/examples/three-host/verify.py"
+          cd "$(mktemp -d)"
+          venv="$RUNNER_TEMP/recon-venv"
+          "$venv/bin/python" - <<'PY'
+          from importlib.metadata import distribution
+          from pathlib import Path
+          import sys
+
+          import recon_offline
+
+          assert Path(recon_offline.__file__).resolve().is_relative_to(sys.prefix)
+          entries = {entry.name: entry.value for entry in distribution("csc-recon-offline").entry_points
+                     if entry.group == "console_scripts"}
+          assert entries == {"recon": "recon_offline.dev1.cli:main"}
+          PY
+          "$venv/bin/python" "$demo" --recon "$venv/bin/recon"
+      - name: Verify CLI and man page
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y groff
+          manual="$PWD/man/recon-tool.1"
+          groff -ww -man -Tutf8 "$manual" >/dev/null 2>"$RUNNER_TEMP/groff-errors"
+          test ! -s "$RUNNER_TEMP/groff-errors"
+          cd "$(mktemp -d)"
+          recon="$RUNNER_TEMP/recon-venv/bin/recon"
+          "$recon" --help > cli-help
+          for command in dns analyze merge; do
+            "$recon" "$command" --help >> cli-help
+          done
+          python - "$manual" <<'PY'
+          import re
+          import sys
+          from pathlib import Path
+
+          options = set(re.findall(r"--[a-z][a-z-]+", Path("cli-help").read_text()))
+          man = Path(sys.argv[1]).read_text().replace(r"\-", "-")
+          missing = sorted(options - set(re.findall(r"--[a-z][a-z-]+", man)))
+          if missing:
+              raise SystemExit("Options missing from man page: " + ", ".join(missing))
+          PY

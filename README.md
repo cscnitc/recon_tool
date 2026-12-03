@@ -1,76 +1,95 @@
-# Dev1: core engine and orchestration
+# CSC Recon
 
-This branch holds the runner that ties the recon modules together. Dev2 finds subdomains, Dev3 probes ports and web hosts, Dev4 pulls URLs from JS and archives. Dev1 calls them in order and passes the same flags to each.
+`recon` turns saved DNS, service, URL, and JavaScript exports into a readable
+asset report and a snapshot you can compare with a later run.
 
-This is a lite version. No Redis, no database, no API server. The full engine can replace it later without changing how Dev2, Dev3, or Dev4 are called.
+**Targets and scope → saved passive results → saved active results → saved JS/API inputs → reports and snapshots**
 
-## What lives here
+Use `recon run` to process saved inputs and `recon merge` to combine
+already-processed CSC exports. The optional HTTP health check uses
+`127.0.0.1`. The offline package imports results from producer tools.
 
-- `contracts.md` records the shared flags and JSON keys.
-- `schemas/` holds one example output per module.
-- `runner.py` runs dev2, then dev3, then dev4.
-- `logs/` stores one log file per run.
+## Install and try the demo
 
-## Shared flags
+Use Linux and Python 3.11 or newer with SQLite support. From a CSC checkout:
 
-Every module uses the same four flags plus two optional rate flags so the runner stays simple.
-
-```
---in targets.txt --mode ctf|audit --scope scope.txt --out out.json [--rate N] [--threads N]
-```
-
-`--mode` controls how aggressive the run is. `--scope` points to a text file with one host, domain, or CIDR per line. Targets are arbitrary, examples are placeholders. In audit mode the runner stops if a target is outside scope. Omit `--rate` and `--threads` to take mode defaults: audit `rate 20, threads 10`, ctf `rate 1000, threads 100`. Audit allows up to `rate 50, threads 20` freely, above that needs `--override reason-text` which is logged.
-
-## Module contract
-
-Each module is a Python script with a `run` function:
-
-```python
-def run(targets: list[str], mode: str, scope_file: str) -> dict
+```sh
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install ./offline
+fixture="$PWD/offline/examples/three-host"
+demo=$(mktemp -d)
+recon check --config "$fixture/recon.example.toml"
+recon run --config "$fixture/recon.example.toml" --out-dir "$demo"
+cat "$demo"/run-*/report/report.txt
 ```
 
-It reads the target list, writes JSON to the path given by `--out`, and returns 0 on success. It prints errors to stderr and never asks for input mid-run.
+Expect **3 hosts, 3 services, and 2 URLs**. The shop's IPv6 service appears
+once across two exports. Both web hosts retain the shared JavaScript path.
+The demo needs no scanner binaries or API keys.
 
-## Modes
+For a release install, download the wheel, `SHA256SUMS`, and the demo ZIP from
+[CSC releases](https://github.com/cscnitc/recon_tool/releases) once a release is
+published. In that directory, create and activate a virtual environment as above:
 
-ctf mode is for THM, HTB, and other lab targets. Threads are high, port sweeps and fuzzing are allowed.
-
-audit mode is for college infra. Defaults are low rate and low threads. Port sweeps are limited to the top 100 ports with `nmap -T2`. Fuzzing is off. API keys are BYO via `keys.env`, fallback is keyless sources with a note logged.
-
-## Scope and logging
-
-scope.txt is required in audit mode. A subdomain of a listed domain counts as in scope. For CIDR entries, network and broadcast addresses are skipped. IPv6 is out for v1. The runner checks each target against it before starting any module. Anything outside scope ends the run with an error.
-
-Each run writes to `logs/run-<date>.log` with the user, time, mode, effective rate and threads, override reason if used, scope file hash, and exit code of each module. Keep these logs. IT may ask what was scanned and when.
-
-## Layout
-
-```
-dev1/
-  runner.py
-  contracts.md
-  schemas/
-    dev2.json
-    dev3.json
-    dev4.json
-  logs/
+```sh
+sha256sum -c SHA256SUMS
+python -m pip install ./csc_recon_offline-*.whl
+unzip csc-recon-demo-*.zip
+python three-host/verify.py
 ```
 
-## How to run
+## Run your own project
 
-```bash
-python runner.py --in targets.txt --mode audit --scope scope.txt --out-dir ./out
-python runner.py --in targets.txt --mode ctf --scope scope.txt --out-dir ./out
+Copy [the sample TOML](offline/recon.example.toml) to `recon.toml`. Add
+`targets.txt`, an allowlist in `scope.txt`, and saved files under `artifacts/`.
+Use [the input guide](offline/HANDOFF.md) for accepted names and fields.
+
+| To do this | Use |
+| --- | --- |
+| Validate paths and scope | `recon check --config recon.toml` |
+| Process saved inputs | `recon run --profile local` or `recon run --profile ctf` |
+| Combine processed CSC files | `recon merge --in processed --out report` |
+| Rebuild a report | `recon report --out-dir out/run-EXAMPLE --overwrite` |
+| Compare two snapshots | `recon diff --baseline old/snapshot.json --candidate new/snapshot.json` |
+
+| Common flags | What they control |
+| --- | --- |
+| `--config`, `--profile` | Select the TOML file and its settings. Explicit CLI values override TOML for that run. |
+| `--in`, `--scope`, `--exclude` | Select the target list, allowlist, and optional exclusions. Exclusions win in audit and CTF. |
+| `--import-workers` | Read independent files within a stage in parallel. Default is 2 in audit and 4 in CTF. |
+| `--output-format`, `--quiet` | Choose or suppress terminal report output. The bundle is still saved. |
+| `--resume`, `--overwrite` | Resume an incomplete artifact run, or replace a bundle with `report` or `merge`. |
+
+Each run writes processed stage files, a checkpoint, per-export `tools/`
+summaries, and a `report/` bundle. Start with `report.txt` for people,
+`report.json` or `report.csv` for data, and `snapshot.json` for comparisons.
+`report.md` summarizes the run and `run-meta.json` records hashes, coverage,
+and diagnostics. See the [manual](offline/man/recon-tool.1) for every flag,
+format, and exit code.
+
+## Find the right owner
+
+| Branch | Owns | Tools in branch code and the offline handoff |
+| --- | --- | --- |
+| `main` | Integrated CLI, docs, examples, and release checks | Installs `recon` from `offline/`. |
+| `dev1` | Config, scope, stage order, and checkpoints | The installed runner imports saved files and groups them by stage. |
+| `dev2` | Passive discovery and DNS | Branch code includes Subfinder, dnsx, crt.sh, Cert Spotter, Chaos, and Amass. `recon` reads passive JSON/JSONL, saved Subfinder and Amass lists, and DNS exports. |
+| `dev3` | Active service observations | Branch code includes Naabu, Nmap, httpx, ffuf, and optional Masscan and Feroxbuster support. `recon` reads service JSON/JSONL, Nmap XML, and httpx JSONL. |
+| `dev4` | JavaScript and API observations | Branch code includes gau, waybackurls, Katana, LinkFinder, and SecretFinder integrations. `recon` reads saved URL lists and local scripts, or merges processed JS/API fields. |
+| `dev5` | Reporting and snapshots | The installed reporter uses temporary SQLite indexes, writes text/JSON/CSV/Markdown, and can recover a partially published bundle. |
+
+The tool list describes the producer branch code reviewed for this release.
+A combined producer runner and dashboard are roadmap work. The existing
+module flags and native JSON contracts live in the [CSC contract](contracts.md).
+
+Start contributing with the [team handoff](offline/handoff/README.md).
+The installable code lives in `offline/recon_offline/`, the demo in
+`offline/examples/`, and the tests and benchmarks in `offline/tests/`
+and `offline/benchmarks/`.
+
+```sh
+python offline/examples/three-host/verify.py
+(cd offline && python -m unittest discover -s tests -q)
+python offline/benchmarks/report_memory.py --workload mixed
 ```
-
-Output lands in `./out/dev2.json`, `./out/dev3.json`, `./out/dev4.json`. Dev5 merges them later.
-
-## For Dev2, Dev3, Dev4
-
-Build your script so it works alone first:
-
-```bash
-python ../dev3/dev3.py --in targets.txt --mode ctf --scope scope.txt --out dev3.json
-```
-
-If it runs alone with these four flags, the runner can pick it up with no changes.

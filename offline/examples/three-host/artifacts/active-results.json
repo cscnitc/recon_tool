@@ -1,0 +1,4 @@
+[
+  {"host": "portal.example.test", "ip": "192.0.2.10", "port": 443, "service": "https", "http": {"status": 200}, "dirs": []},
+  {"host": "shell.example.test", "ip": "192.0.2.12", "port": 22, "service": "ssh", "http": null, "dirs": []}
+]

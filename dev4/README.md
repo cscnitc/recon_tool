@@ -4,11 +4,24 @@ Dev4 extracts JavaScript endpoints, API parameters, and secrets from crawled URL
 
 ## What it does
 
-- **Historical URL aggregation**: Pulls URLs via `gau` and `waybackurls` from archives
+- **Historical URL aggregation**: Pulls URLs via `gau` and `waybackurls` from archives in audit mode only
 - **Crawling**: Uses `katana` to discover additional endpoints (depth gated by mode)
 - **JS static analysis**: Extracts JavaScript files and runs them through `LinkFinder` to find hidden API paths and parameters
 - **Secret identification**: Runs `SecretFinder` regex to highlight potential API keys, tokens, and unlinked endpoints
 - **Output**: `dev4.json` with host, URLs, JS endpoints, and discovered params/secrets
+- Team-handoff exports may use `api-findings.json` or `api-findings.jsonl`. Both accepted forms include `host`, optional `urls` and `scripts`, and preserve the existing Dev4 optional keys.
+- Script entries are relative artifact paths (for example `static/app.js`).
+
+## Saved artifact analysis
+
+For the integrated runner, analyze JSON or JSONL exports containing URL and script references:
+
+```bash
+python3 -m dev4.dev4 --in targets.txt --mode audit --scope scope.txt \
+  --out out.json --artifact artifacts/api-findings.json
+```
+
+Script paths are resolved relative to the artifact file's directory and must remain inside it. Scripts are read as UTF-8 with a 2 MiB limit and are never executed.
 
 ## Input and output
 
@@ -41,6 +54,7 @@ The `--mode` flag picks defaults, while `--rate` and `--threads` let the person 
 ### CTF mode
 
 - Full crawling depth with katana
+- Skips `gau` and `waybackurls`; fresh CTF instances rarely benefit from historical URLs
 - ffuf-style content discovery not included (handled by Dev3), but JS crawling runs deep
 - LinkFinder and SecretFinder run on all extracted JS files
 - Deep parameter extraction and secret scanning

@@ -1,6 +1,6 @@
 """
 we shud do LOCAL js analysis, right?
-do we need archive tools, gau+wayback for CTFs?
+do we need archive tools, gau+wayback for CTFs? NO
 gau -> waybackurls -> katana -> local JS analysis w LinkFinder & SecretFinder
 todo:
 - handle/validate redirects while downloading JS files
@@ -20,7 +20,7 @@ import tomllib
 from collections.abc import Sequence
 from pathlib import Path
 from urllib.error import HTTPError
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 if __package__:
@@ -68,6 +68,8 @@ def build_parser() -> argparse.ArgumentParser:
     """optional cli options"""
     ap = argparse.ArgumentParser(description="Dev4 - JS & API Analysis Engine")
     ap.add_argument("--config", help="path to the global recon.toml")
+    ap.add_argument("--profile", help="team handoff profile (e.g. audit or ctf)")
+    ap.add_argument("--artifact", type=Path, help="saved JSON/JSONL URL and script artifact")
     ap.add_argument("--in", dest="input_file", help="target list (overrides recon.toml)")
     ap.add_argument("--mode", choices=["ctf", "audit"], help="scan mode (overrides recon.toml)")
     ap.add_argument("--scope", help="scope allowlist (overrides recon.toml)")
@@ -107,7 +109,7 @@ def _discover_config(explicit: str | None) -> Path | None:
 
 
 def _load_config(path: Path | None) -> dict:
-    """Read the global [global] and module-specific [dev4] TOML sections."""
+    """Read the current [global]/[dev4] format or the team-handoff TOML format."""
     if path is None:
         return {}
 
@@ -127,6 +129,56 @@ def _load_config(path: Path | None) -> dict:
     if not isinstance(dev4_config, dict):
         raise Dev4Error("[dev4] must be a TOML table")
 
+    resolved: dict[str, object] = {}
+
+    # Shared team-handoff configuration:
+    # default_profile + [defaults] + [profiles.<name>]
+    defaults = document.get("defaults", {})
+    profiles = document.get("profiles", {})
+    if not isinstance(defaults, dict):
+        raise Dev4Error("[defaults] must be a TOML table")
+    if not isinstance(profiles, dict):
+        raise Dev4Error("[profiles] must be a TOML table")
+
+    default_profile = document.get("default_profile")
+    if default_profile is not None:
+        if not isinstance(default_profile, str) or not default_profile.strip():
+            raise Dev4Error("default_profile must be a non-empty string")
+        resolved["_profile"] = default_profile.strip()
+
+    profile_name = resolved.get("_profile")
+    if profile_name:
+        profile = profiles.get(profile_name)
+        if not isinstance(profile, dict):
+            raise Dev4Error(f"profile '{profile_name}' must be a TOML table")
+        profile_mode = profile.get("mode")
+        if profile_mode is not None:
+            if not isinstance(profile_mode, str) or profile_mode not in {"audit", "ctf"}:
+                raise Dev4Error("profile mode must be 'audit' or 'ctf'")
+            resolved["mode"] = profile_mode
+
+    team_path_keys = {"input": "input_file", "scope": "scope"}
+    for key, setting_name in team_path_keys.items():
+        value = defaults.get(key)
+        if value is not None:
+            if not isinstance(value, str) or not value.strip() or "\x00" in value:
+                raise Dev4Error(f"config key '{key}' must be a non-empty path string")
+            config_value = Path(value).expanduser()
+            if not config_value.is_absolute():
+                config_value = path.parent / config_value
+            resolved[setting_name] = str(config_value.resolve())
+
+    out_dir = defaults.get("out_dir")
+    if out_dir is not None:
+        if not isinstance(out_dir, str) or not out_dir.strip() or "\x00" in out_dir:
+            raise Dev4Error("config key 'out_dir' must be a non-empty path string")
+        out_dir_path = Path(out_dir).expanduser()
+        if not out_dir_path.is_absolute():
+            out_dir_path = path.parent / out_dir_path
+        resolved["out"] = str((out_dir_path / "api-findings.json").resolve())
+        resolved["artifacts"] = str(out_dir_path.resolve())
+
+    # Preserve the existing recon.toml format below.
     allowed_global = {"mode", "scope", "rate", "threads", "override"}
     allowed_dev4 = {"input", "mode", "scope", "out", "rate", "threads", "override"}
     unknown_dev4 = set(dev4_config) - allowed_dev4
@@ -137,7 +189,6 @@ def _load_config(path: Path | None) -> dict:
     merged.update(dev4_config)
 
     path_keys = {"input": "input_file", "scope": "scope", "out": "out"}
-    resolved: dict[str, object] = {}
     for key, value in merged.items():
         if key in path_keys:
             if not isinstance(value, str) or not value.strip() or "\x00" in value:
@@ -165,6 +216,26 @@ def _resolve_settings(args: argparse.Namespace) -> tuple[dict, Path | None]:
     """Merge CLI > TOML"""
     config_path = _discover_config(args.config)
     settings = _load_config(config_path)
+
+    if getattr(args, "profile", None):
+        if config_path:
+            try:
+                with config_path.open("rb") as handle:
+                    document = tomllib.load(handle)
+            except (OSError, tomllib.TOMLDecodeError) as exc:
+                raise Dev4Error(f"cannot read config {config_path}: {exc}") from exc
+            profiles = document.get("profiles", {})
+            if not isinstance(profiles, dict):
+                raise Dev4Error("[profiles] must be a TOML table")
+            profile = profiles.get(args.profile)
+            if not isinstance(profile, dict):
+                raise Dev4Error(f"profile '{args.profile}' must be a TOML table")
+            profile_mode = profile.get("mode")
+            if not isinstance(profile_mode, str) or profile_mode not in {"audit", "ctf"}:
+                raise Dev4Error(f"profile '{args.profile}' mode must be 'audit' or 'ctf'")
+            settings["mode"] = profile_mode
+        else:
+            raise Dev4Error("--profile requires a recon.toml config")
 
     cli_to_setting = {
         "input_file": "input_file",
@@ -213,6 +284,33 @@ def _read_targets(path: Path) -> list[str]:
     if not targets:
         raise Dev4Error(f"input file contains no usable targets: {path}")
     return targets
+
+
+def _load_artifact_rows(path: Path) -> list[object]:
+    """Load saved JSON arrays or JSON Lines for artifact analysis."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as exc:
+        raise Dev4Error(f"cannot read artifact file: {exc}") from exc
+
+    if path.suffix.lower() == ".jsonl":
+        rows = []
+        for line_number, line in enumerate(text.splitlines(), start=1):
+            if not line.strip():
+                continue
+            try:
+                rows.append(json.loads(line))
+            except json.JSONDecodeError as exc:
+                raise Dev4Error(f"invalid JSON in artifact line {line_number}: {exc}") from exc
+        return rows
+
+    try:
+        rows = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise Dev4Error(f"invalid JSON artifact: {exc}") from exc
+    if not isinstance(rows, list):
+        raise Dev4Error("artifact JSON must contain an array")
+    return rows
 
 
 def _resolve_opts(mode: str, rate: int | None, threads: int | None,
@@ -450,7 +548,7 @@ def _analyze_host(host: str, mode: str, rate: int, threads: int,
     notes = []
     sources: set[str] = set()
 
-    archive = _archive_urls(host, threads, sources, notes)
+    archive = _archive_urls(host, threads, sources, notes) if mode == "audit" else []
     crawled = _katana_urls(host, mode, rate, threads, sources, notes)
 
     urls = []
@@ -464,9 +562,16 @@ def _analyze_host(host: str, mode: str, rate: int, threads: int,
     endpoints, params, hints = _analyze_js(
         host, js_urls, mode, rate, linkfinder, secretfinder, sources, notes)
 
+    scripts = []
+    for js_url in js_urls:
+        script_path = urlsplit(js_url).path.lstrip("/")
+        if script_path:
+            scripts.append(script_path)
+
     record = {
         "host": host,
         "urls": urls,
+        "scripts": unique(scripts),
         "js_endpoints": endpoints,
         "params": params,
         "secrets_hint": hints,
@@ -487,8 +592,13 @@ def _write_json(out: str | Path, records: list[dict]) -> None:
     fd, temporary = tempfile.mkstemp(prefix=f".{output.name}.", suffix=".tmp", dir=str(output.parent))
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump(records, handle, indent=2, ensure_ascii=False)
-            handle.write("\n")
+            if output.suffix.lower() == ".jsonl":
+                for record in records:
+                    handle.write(json.dumps(record, ensure_ascii=False, separators=(",", ":")))
+                    handle.write("\n")
+            else:
+                json.dump(records, handle, indent=2, ensure_ascii=False)
+                handle.write("\n")
         os.replace(temporary, output)
     except Exception:
         try:
@@ -501,7 +611,7 @@ def _write_json(out: str | Path, records: list[dict]) -> None:
 def run(targets: list[str], mode: str, scope_file: str, out: str, **opts) -> int:
     """ main function """
     try:
-        unknown = set(opts) - {"rate", "threads", "override"}
+        unknown = set(opts) - {"rate", "threads", "override", "rows", "directory", "hashes", "errors"}
         if unknown:
             raise Dev4Error(f"unknown options: {sorted(unknown)}")
         if mode not in DEFAULTS:
@@ -521,6 +631,29 @@ def run(targets: list[str], mode: str, scope_file: str, out: str, **opts) -> int
             mode, opts.get("rate"), opts.get("threads"), opts.get("override")
         )
         notes.extend(rate_notes)
+
+        if "rows" in opts:
+            try:
+                from .analysis import analyze
+                directory = Path(opts.get("directory") or ".").resolve()
+                records = analyze(
+                    opts["rows"],
+                    directory,
+                    set(kept),
+                    opts.get("hashes"),
+                )
+            except (OSError, ValueError) as exc:
+                errors = opts.get("errors")
+                if errors is None:
+                    print(f"API analysis: {exc}", file=sys.stderr)
+                else:
+                    errors.append(str(exc))
+                return 1
+            _write_json(out, records)
+            for note in notes:
+                print(f"note: {note}", file=sys.stderr)
+            print(f"wrote {len(records)} host records to {out}", file=sys.stderr)
+            return 0
 
         linkfinder = _tool_script("LINKFINDER_PATH", "tools/LinkFinder/linkfinder.py")
         secretfinder = _tool_script("SECRETFINDER_PATH", "tools/SecretFinder/SecretFinder.py")
@@ -543,6 +676,36 @@ def run(targets: list[str], mode: str, scope_file: str, out: str, **opts) -> int
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+
+    if args.artifact is not None:
+        missing = []
+        if args.input_file is None:
+            missing.append("--in")
+        if args.scope is None:
+            missing.append("--scope")
+        if args.out is None:
+            missing.append("--out")
+        if args.mode is None:
+            missing.append("--mode")
+        if missing:
+            parser.error("missing required arguments: " + ", ".join(missing))
+        try:
+            targets = _read_targets(Path(args.input_file))
+            kept, _ = check_targets(targets, args.scope, args.mode)
+            rows = _load_artifact_rows(args.artifact)
+        except (Dev4Error, ScopeError, OSError, ValueError) as exc:
+            parser.error(str(exc))
+        return run(
+            kept,
+            args.mode,
+            args.scope,
+            args.out,
+            rows=rows,
+            directory=args.artifact.resolve().parent,
+            override=args.override,
+            rate=args.rate,
+            threads=args.threads,
+        )
 
     try:
         settings, config_path = _resolve_settings(args)

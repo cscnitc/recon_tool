@@ -1,0 +1,82 @@
+"""Run the installed CSC offline CLI from an empty project directory."""
+import argparse
+from itertools import product
+import json
+from pathlib import Path
+import shutil
+import subprocess
+from tempfile import TemporaryDirectory
+
+
+EXAMPLE = Path(__file__).resolve().parent
+EXPECTED = {
+    "portal.example.test": ("192.0.2.10", 443, ["/portal"], ["/api/portal", "/api/shared"], ["portalId"]),
+    "shell.example.test": ("192.0.2.12", 22, [], [], []),
+    "shop.example.test": ("2001:db8::11", 8443, ["/shop"], ["/api/shared", "/api/shop"], ["shopId"]),
+}
+
+
+def check_bundle(bundle):
+    counts = json.loads((bundle / "run-meta.json").read_bytes())["counts"]
+    if counts != {"hosts": 3, "ports": 3, "urls": 2}:
+        raise ValueError(f"unexpected counts in {bundle}: {counts}")
+    actual = {}
+    for row in json.loads((bundle / "report.json").read_bytes()):
+        [address] = row["ips"]
+        [service] = row["ports"]
+        [api] = row["source_records"].get("api_analysis", [{}])
+        actual[row["host"]] = (address, service["port"], row["urls"],
+                               api.get("js_endpoints", []), api.get("params", []))
+    if actual != EXPECTED:
+        raise ValueError(f"unexpected host attribution in {bundle}: {actual}")
+    snapshot = (bundle / "snapshot.json").read_bytes()
+    findings = json.loads(snapshot)["entities"]
+    if sum(key.startswith('["service",') for key in findings) != 3:
+        raise ValueError(f"unexpected service IDs in {bundle}")
+    return snapshot
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--recon", default="recon", help="installed recon executable")
+    args = parser.parse_args()
+    executable = shutil.which(args.recon)
+    if executable is None:
+        parser.error("install the offline package before running the demo")
+    executable = str(Path(executable).absolute())
+    config = EXAMPLE / "recon.example.toml"
+    with TemporaryDirectory(prefix="csc-recon-demo-") as directory:
+        root = Path(directory)
+
+        def run(*flags):
+            result = subprocess.run([executable, *map(str, flags)], cwd=root, text=True,
+                                    capture_output=True, timeout=15)
+            if result.returncode:
+                raise RuntimeError(f"recon {' '.join(map(str, flags))}: {result.stderr}")
+            return result.stdout
+
+        run("check", "--config", config)
+        expected = None
+        for mode, workers in product(("audit", "ctf"), (1, 4)):
+            output = root / f"{mode}-{workers}"
+            run("run", "--config", config, "--profile", mode, "--import-workers", workers,
+                "--out-dir", output, "--quiet")
+            [folder] = output.iterdir()
+            snapshot = check_bundle(folder / "report")
+            if expected is None:
+                expected = snapshot
+                run("report", "--config", config, "--out-dir", folder, "--overwrite", "--quiet")
+                if check_bundle(folder / "report") != expected:
+                    raise ValueError("rebuild changed the snapshot")
+            if snapshot != expected:
+                raise ValueError(f"snapshot differs for {mode} with {workers} workers")
+
+        merged = root / "merged"
+        run("merge", "--in", EXAMPLE / "csc-exports", "--out", merged)
+        check_bundle(merged)
+    print("Verified 3 hosts, 3 services, and 2 URLs across both modes and worker counts.")
+    print("CSC merge preserved the saved JavaScript endpoints and parameter names.")
+
+
+if __name__ == "__main__":
+    main()

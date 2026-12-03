@@ -1,0 +1,5 @@
+[
+  {"host": "portal.example.test", "ips": ["192.0.2.10"]},
+  {"host": "shop.example.test", "ips": ["2001:db8::11"]},
+  {"host": "shell.example.test", "ips": ["192.0.2.12"]}
+]

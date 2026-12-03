@@ -1,69 +1,95 @@
-# Dev5: pipeline and reporting
+# CSC Recon
 
-This branch collects the output of Dev2, Dev3, and Dev4 and turns it into files the club can share. It checks the JSON, merges it, and writes a report for Discord or for IT.
+`recon` turns saved DNS, service, URL, and JavaScript exports into a readable
+asset report and a snapshot you can compare with a later run.
 
-This is a lite version. It uses flat files and a small Python script. Postgres and the HTML dashboard come later.
+**Targets and scope → saved passive results → saved active results → saved JS/API inputs → reports and snapshots**
 
-## What it takes in
+Use `recon run` to process saved inputs and `recon merge` to combine
+already-processed CSC exports. The optional HTTP health check uses
+`127.0.0.1`. The offline package imports results from producer tools.
 
-The script expects three files in one folder, all produced with the same target list and mode:
+## Install and try the demo
 
-- `dev2.json` with subdomains and IPs
-- `dev3.json` with ports, services, and HTTP results
-- `dev4.json` with URLs, JS endpoints, and params
+Use Linux and Python 3.11 or newer with SQLite support. From a CSC checkout:
 
-If a file is missing, the merge still runs and leaves that section empty. If a record has the wrong keys, the script reports the file and line number and skips that record.
-
-## What it puts out
-
-- `report.json` with every host in one place
-- `report.md` with tables a person can read
-- `run-meta.json` with mode, time, input file hashes, and counts
-
-`report.md` is enough for a CTF writeup or a short note to IT. `report.json` is for later work like the dashboard.
-
-## Record shape
-
-Each host in `report.json` looks like this:
-
-```json
-{
-  "host": "portal.college.edu",
-  "ips": ["10.10.5.12"],
-  "ports": [{"port": 443, "service": "https"}],
-  "tech": ["nginx", "php"],
-  "urls": ["/api/v1/login"],
-  "notes": ["ffuf skipped in audit mode"]
-}
+```sh
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install ./offline
+fixture="$PWD/offline/examples/three-host"
+demo=$(mktemp -d)
+recon check --config "$fixture/recon.example.toml"
+recon run --config "$fixture/recon.example.toml" --out-dir "$demo"
+cat "$demo"/run-*/report/report.txt
 ```
 
-`notes` keeps context that would otherwise get lost, such as why fuzzing was skipped.
+Expect **3 hosts, 3 services, and 2 URLs**. The shop's IPv6 service appears
+once across two exports. Both web hosts retain the shared JavaScript path.
+The demo needs no scanner binaries or API keys.
 
-## Layout
+For a release install, download the wheel, `SHA256SUMS`, and the demo ZIP from
+[CSC releases](https://github.com/cscnitc/recon_tool/releases) once a release is
+published. In that directory, create and activate a virtual environment as above:
 
-```
-dev5/
-  merge.py
-  validate.py
-  schemas/
-    dev2.json
-    dev3.json
-    dev4.json
-  out/
-```
-
-`validate.py` checks keys and types. `merge.py` joins the three files on host or IP and writes the reports.
-
-## How to run
-
-```bash
-python merge.py --in ./out --out ./report
+```sh
+sha256sum -c SHA256SUMS
+python -m pip install ./csc_recon_offline-*.whl
+unzip csc-recon-demo-*.zip
+python three-host/verify.py
 ```
 
-This reads `./out/dev2.json`, `./out/dev3.json`, `./out/dev4.json` and writes `report.json`, `report.md`, and `run-meta.json` into `./report`.
+## Run your own project
 
-JSON validation is strict about keys but lenient about extra fields. A module can add a new key without breaking the merge, as long as the required keys stay present.
+Copy [the sample TOML](offline/recon.example.toml) to `recon.toml`. Add
+`targets.txt`, an allowlist in `scope.txt`, and saved files under `artifacts/`.
+Use [the input guide](offline/HANDOFF.md) for accepted names and fields.
 
-## For later
+| To do this | Use |
+| --- | --- |
+| Validate paths and scope | `recon check --config recon.toml` |
+| Process saved inputs | `recon run --profile local` or `recon run --profile ctf` |
+| Combine processed CSC files | `recon merge --in processed --out report` |
+| Rebuild a report | `recon report --out-dir out/run-EXAMPLE --overwrite` |
+| Compare two snapshots | `recon diff --baseline old/snapshot.json --candidate new/snapshot.json` |
 
-The HTML dashboard and Postgres store belong in v2. When they land, they should read `report.json` as input so the current Dev2, Dev3, and Dev4 outputs keep working.
+| Common flags | What they control |
+| --- | --- |
+| `--config`, `--profile` | Select the TOML file and its settings. Explicit CLI values override TOML for that run. |
+| `--in`, `--scope`, `--exclude` | Select the target list, allowlist, and optional exclusions. Exclusions win in audit and CTF. |
+| `--import-workers` | Read independent files within a stage in parallel. Default is 2 in audit and 4 in CTF. |
+| `--output-format`, `--quiet` | Choose or suppress terminal report output. The bundle is still saved. |
+| `--resume`, `--overwrite` | Resume an incomplete artifact run, or replace a bundle with `report` or `merge`. |
+
+Each run writes processed stage files, a checkpoint, per-export `tools/`
+summaries, and a `report/` bundle. Start with `report.txt` for people,
+`report.json` or `report.csv` for data, and `snapshot.json` for comparisons.
+`report.md` summarizes the run and `run-meta.json` records hashes, coverage,
+and diagnostics. See the [manual](offline/man/recon-tool.1) for every flag,
+format, and exit code.
+
+## Find the right owner
+
+| Branch | Owns | Tools in branch code and the offline handoff |
+| --- | --- | --- |
+| `main` | Integrated CLI, docs, examples, and release checks | Installs `recon` from `offline/`. |
+| `dev1` | Config, scope, stage order, and checkpoints | The installed runner imports saved files and groups them by stage. |
+| `dev2` | Passive discovery and DNS | Branch code includes Subfinder, dnsx, crt.sh, Cert Spotter, Chaos, and Amass. `recon` reads passive JSON/JSONL, saved Subfinder and Amass lists, and DNS exports. |
+| `dev3` | Active service observations | Branch code includes Naabu, Nmap, httpx, ffuf, and optional Masscan and Feroxbuster support. `recon` reads service JSON/JSONL, Nmap XML, and httpx JSONL. |
+| `dev4` | JavaScript and API observations | Branch code includes gau, waybackurls, Katana, LinkFinder, and SecretFinder integrations. `recon` reads saved URL lists and local scripts, or merges processed JS/API fields. |
+| `dev5` | Reporting and snapshots | The installed reporter uses temporary SQLite indexes, writes text/JSON/CSV/Markdown, and can recover a partially published bundle. |
+
+The tool list describes the producer branch code reviewed for this release.
+A combined producer runner and dashboard are roadmap work. The existing
+module flags and native JSON contracts live in the [CSC contract](contracts.md).
+
+Start contributing with the [team handoff](offline/handoff/README.md).
+The installable code lives in `offline/recon_offline/`, the demo in
+`offline/examples/`, and the tests and benchmarks in `offline/tests/`
+and `offline/benchmarks/`.
+
+```sh
+python offline/examples/three-host/verify.py
+(cd offline && python -m unittest discover -s tests -q)
+python offline/benchmarks/report_memory.py --workload mixed
+```

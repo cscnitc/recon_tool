@@ -1,0 +1,4 @@
+[
+  {"host": "portal.example.test", "urls": ["/portal"], "scripts": ["portal.js"]},
+  {"host": "shop.example.test", "urls": ["/shop"], "scripts": ["shop.js"]}
+]

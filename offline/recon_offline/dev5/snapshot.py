@@ -1,10 +1,11 @@
 """Versioned identities and deterministic comparison for local findings."""
-from collections import Counter
+from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 
 from recon_offline.dev1.stages import LEGACY_FILES
+from recon_offline.dev3.artifacts import ip_literal
 from recon_offline.dev3.scope import normalized_name
 
 VERSION = 1
@@ -24,10 +25,27 @@ def snapshot(records):
             add("ip", (name, address))
         observations = {}
         source = host["source_records"]
-        for item in source.get("active_recon", source.get(LEGACY_FILES["active_recon"], [])):
-            key = (name, normalized_name(item["ip"] or name), item["port"])
-            if item.get("protocol", "tcp") != "tcp":
-                key += (item["protocol"],)
+        services = source.get("active_recon", source.get(LEGACY_FILES["active_recon"], []))
+        addressed = defaultdict(set)
+        staged_services = []
+        for item in services:
+            port = item["port"]
+            protocol = item.get("protocol", "tcp")
+            address = item["ip"] or (item["host"] if ip_literal(item["host"]) else None)
+            if address is not None:
+                address = normalized_name(address)
+                addressed[port, protocol].add(address)
+            staged_services.append((item, port, protocol, address))
+
+        # Scope attribution has already joined these records to this host.
+        # An observation without an address can use a single corroborated address.
+        for item, port, protocol, address in staged_services:
+            if address is None:
+                candidates = addressed[port, protocol]
+                address = next(iter(candidates)) if len(candidates) == 1 else name
+            key = (name, address, port)
+            if protocol != "tcp":
+                key += (protocol,)
             observed = observations.setdefault(key, {"services": set(), "http_status": set(), "tech": set()})
             observed["services"].add(item["service"])
             http = item["http"] or {}

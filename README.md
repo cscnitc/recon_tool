@@ -39,9 +39,11 @@ cat "$demo/report/report.txt"
 ```
 
 Expect **3 hosts, 3 services, and 2 URLs**. The demo also checks that both web
-hosts retain the shared JavaScript path and that the shop's duplicate IPv6
-service joins once in the saved-input run. It needs no scanner binaries or API
-keys.
+hosts retain the shared JavaScript path and that the shop's hostname-only and
+IPv6 records produce one service ID. The saved-input and processed CSC paths
+produce matching snapshots. The demo also verifies output paths, removal of
+synthetic sensitive values, and errors for out-of-scope or wrongly routed
+inputs. It needs no scanner binaries or API keys.
 
 Use `recon run` for saved observations and local script inputs. Use
 `recon merge` when Dev2–Dev4 have already produced their CSC JSON arrays.

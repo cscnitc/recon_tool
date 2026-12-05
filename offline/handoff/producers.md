@@ -77,6 +77,16 @@ with `merge`. Expected result is `/api/shop` and `/api/shared` under
 `/api/shared` stays under the portal host. The synthetic value in the
 processed fixture must stay out of report files and console output.
 
+## Confirm your branch's export
+
+Dev2 and Dev4 owners can each compare a sanitized export from their current
+branch with their example above. Run the [demo](README.md#install-and-run-the-demo)
+first. Then use a temporary project with the matching targets and approved
+scope to combine the three processed arrays. Check your expected host and
+finding in the resulting report. Record the branch commit, any field
+differences, and the expected and actual findings. Keep real addresses,
+credentials, and source files out of the review.
+
 ## Check before handing off
 
 - For `run`, list all observed hosts and aliases in the project targets and

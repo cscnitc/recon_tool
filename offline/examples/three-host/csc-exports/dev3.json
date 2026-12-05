@@ -1,5 +1,6 @@
 [
   {"host": "portal.example.test", "ip": "192.0.2.10", "port": 443, "service": "https", "http": {"status": 200}, "dirs": []},
-  {"host": "shop.example.test", "ip": "2001:db8::11", "port": 8443, "service": "https", "http": {"status": 201}, "dirs": []},
+  {"host": "shop.example.test", "ip": "", "port": 8443, "service": "https", "http": {"status": 201}, "dirs": []},
+  {"host": "2001:db8::11", "ip": "2001:db8::11", "port": 8443, "service": "https", "http": {"status": 201}, "dirs": []},
   {"host": "shell.example.test", "ip": "192.0.2.12", "port": 22, "service": "ssh", "http": null, "dirs": []}
 ]

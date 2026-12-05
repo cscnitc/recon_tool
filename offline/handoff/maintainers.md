@@ -85,6 +85,13 @@ bundle. After an abrupt kill, the next report operation restores the
 journaled bundle. API coverage in the manifest carries forward when the
 processed input hashes still match.
 
+A hostname-only observation shares an address-based service ID when that
+host has exactly one observed IP for the same port and protocol. With
+multiple candidate addresses, the hostname-only observation keeps its own
+ID. Rebuilding an older snapshot may remove a duplicate hostname-only ID
+once. Rebuild both snapshots from their original inputs for a like-for-like
+comparison.
+
 ## Main · Shared contract and checks
 
 Keep the root quick start, [export guide](../HANDOFF.md), demo fixtures,

@@ -204,6 +204,10 @@ Each also accepts a .jsonl form. Older filenames still work.
 .SH SNAPSHOTS AND RESUME
 Each report also includes report.csv and snapshot.json. Snapshots use
 versioned host, address, service, alias and endpoint identities.
+A hostname-only service observation uses an explicit address only if one
+candidate exists for that host, port, and protocol. Rebuilding an older
+snapshot can remove a duplicate hostname-only identity once. Rebuild
+both snapshots from their original inputs for a like-for-like comparison.
 .TP
 .BR diff " \-\-baseline OLD \-\-candidate NEW"
 Print the added, removed and changed entities as JSON. OLD and NEW are

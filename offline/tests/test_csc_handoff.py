@@ -81,6 +81,79 @@ class CscHandoffTest(unittest.TestCase):
         for path in rebuilt.iterdir():
             self.assertNotIn(SYNTHETIC_VALUE.encode(), path.read_bytes(), path.name)
 
+    def test_duplicate_ipv6_service_does_not_produce_snapshot_drift(self):
+        source = self.project / "csc-exports"
+        bundle = self.root / "duplicate"
+        result = self.recon("merge", "--in", source, "--out", bundle)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        duplicate_snapshot = bundle / "snapshot.json"
+        services = self.service_ids(duplicate_snapshot)
+        self.assertEqual({identity for identity in services if identity[1] == "shop.example.test"}, {
+            ("service", "shop.example.test", "2001:db8::11", 8443),
+        })
+
+        stage = source / "dev3.json"
+        rows = json.loads(stage.read_bytes())
+        stage.write_text(json.dumps([row for row in rows if row["ip"]]))
+        equivalent = self.root / "equivalent"
+        result = self.recon("merge", "--in", source, "--out", equivalent)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        equivalent_snapshot = equivalent / "snapshot.json"
+        self.assertEqual(duplicate_snapshot.read_bytes(), equivalent_snapshot.read_bytes())
+        result = self.recon("diff", "--baseline", duplicate_snapshot,
+                            "--candidate", equivalent_snapshot, "--diff-format", "json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        diff = json.loads(result.stdout)
+        self.assertEqual((diff["added"], diff["removed"], diff["changed"]), ({}, {}, {}))
+
+    def test_shared_address_keeps_ip_only_observation_independent(self):
+        hostname = "one.example.test"
+        address = "192.0.2.8"
+        source = self.project / "csc-exports"
+        (source / "dev2.json").write_text(json.dumps([
+            {"host": host, "ips": [address]} for host in (hostname, "two.example.test")
+        ]))
+        (source / "dev3.json").write_text(json.dumps([
+            {"host": host, "ip": "", "port": 443, "service": "https", "http": None, "dirs": []}
+            for host in (hostname, address)
+        ]))
+        (source / "dev4.json").write_text("[]")
+        bundle = self.root / "shared"
+        result = self.recon("merge", "--in", source, "--out", bundle)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("ambiguous IP", result.stderr)
+        self.assertEqual(self.service_ids(bundle / "snapshot.json"), {
+            ("service", hostname, hostname, 443),
+            ("service", address, address, 443),
+        })
+
+    def test_multiple_addresses_and_transports_remain_distinct(self):
+        hostname = "shop.example.test"
+        ipv4, ipv6 = "192.0.2.8", "2001:db8::11"
+        source = self.project / "csc-exports"
+        (source / "dev3.json").write_text(json.dumps([
+            {"host": hostname, "ip": address, "port": port, "protocol": protocol,
+             "service": "demo", "http": None, "dirs": []}
+            for address, port, protocol in (
+                (ipv4, 8443, "tcp"), (ipv6, 8443, "tcp"), ("", 8443, "tcp"),
+                (ipv6, 8443, "udp"), ("", 8443, "udp"), ("", 9443, "tcp"),
+            )
+        ]))
+        bundle = self.root / "distinct"
+        result = self.recon("merge", "--in", source, "--out", bundle)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.service_ids(bundle / "snapshot.json"), {
+            ("service", hostname, ipv4, 8443),
+            ("service", hostname, ipv6, 8443),
+            ("service", hostname, hostname, 8443),
+            ("service", hostname, ipv6, 8443, "udp"),
+            ("service", hostname, hostname, 9443),
+        })
+
+    def service_ids(self, path):
+        entities = json.loads(path.read_bytes())["entities"]
+        return {tuple(json.loads(key)) for key in entities if key.startswith('["service",')}
+
     def test_raw_run_rejects_a_processed_dev4_export_with_a_merge_hint(self):
         artifacts = self.project / "artifacts"
         (artifacts / "api-findings.json").unlink()
